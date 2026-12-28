@@ -1,0 +1,61 @@
+{
+  "configSettings": {
+    "placement": "environment",
+    "menu": {
+      "label": "brickfox",
+      "icon": "LuPlug"
+    },
+    "sections": [
+      {
+        "label": "brickfox",
+        "description": "The access brickfox gives you for one sales channel. Use it in one environment only: two environments on the same access would take changes away from each other.",
+        "fields": [
+          {
+            "name": "brickfoxEmail",
+            "type": "text",
+            "label": "Email",
+            "required": true
+          },
+          {
+            "name": "brickfoxPassword",
+            "type": "secret",
+            "label": "Password",
+            "required": true,
+            "description": "The Test fails for a password with a \" or a backslash, though the app itself signs in with it."
+          }
+        ],
+        "test": {
+          "hosts": ["connect.bb2.brickfox.io"],
+          "method": "POST",
+          "url": "https://connect.bb2.brickfox.io/api/login_check",
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"username\":\"{{brickfoxEmail}}\",\"password\":\"{{brickfoxPassword}}\"}",
+          "expect": "token"
+        }
+      },
+      {
+        "label": "Productr",
+        "description": "An Owner or a Developer issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read and categories:write. The connection check reads only; the write scopes are for the catalogue, prices and stock to come. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
+        "fields": [
+          {
+            "name": "productrToken",
+            "type": "secret",
+            "label": "API token",
+            "required": true
+          }
+        ],
+        "test": {
+          "hosts": ["api.laioutr.cloud"],
+          "method": "GET",
+          "url": "https://api.laioutr.cloud/pim/v1/api/file-columns",
+          "headers": {
+            "Authorization": "Bearer {{productrToken}}"
+          },
+          "expect": "locales"
+        }
+      }
+    ]
+  }
+}

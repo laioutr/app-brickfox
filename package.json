@@ -1,0 +1,81 @@
+{
+  "name": "@laioutr/app-brickfox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Connects brickfox to a Laioutr project with tasks on Laioutr Cloud. So far it checks the connection; the catalogue, prices and stock follow.",
+  "keywords": [
+    "laioutr",
+    "brickfox",
+    "nuxt",
+    "ecommerce"
+  ],
+  "repository": "github:laioutr/app-brickfox",
+  "license": "MIT",
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types.d.mts",
+      "import": "./dist/module.mjs"
+    }
+  },
+  "main": "./dist/module.mjs",
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "LICENSE.md",
+    "laioutr.manifest.json"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && nuxt-module-build build",
+    "changeset": "changeset",
+    "dev": "pnpm run dev:prepare && nuxi dev playground",
+    "dev:build": "nuxi build playground",
+    "dev:prepare": "nuxt-module-build build --stub && nuxt-module-build prepare && nuxi prepare playground",
+    "lint": "eslint .",
+    "prepack": "nuxt-module-build build",
+    "release": "pnpm run prepack && changeset publish",
+    "release:cockpit": "LAIOUTR_API_KEY=\"$LAIOUTR_APP_PUBLISH_KEY\" laioutr app release",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p src/runtime/server/tsconfig.json",
+    "version": "changeset version"
+  },
+  "dependencies": {
+    "@nuxt/kit": "3.16.2",
+    "zod": "3.25.61"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.31.1",
+    "@laioutr-core/core-types": "^0.104.0",
+    "@laioutr-core/frontend-core": "^0.104.0",
+    "@laioutr-core/kit": "^0.104.0",
+    "@laioutr-core/orchestr": "^0.104.0",
+    "@laioutr/cli": "^0.6.1",
+    "@laioutr/eslint-config": "^1.9.5",
+    "@laioutr/prettier-config": "^1.1.0",
+    "@nuxt/module-builder": "1.0.1",
+    "@nuxt/schema": "3.16.2",
+    "@types/node": "22.15.32",
+    "eslint": "^9.35.0",
+    "nuxt": "3.16.2",
+    "prettier": "^3.5.3",
+    "typescript": "5.8.3",
+    "vitest": "3.1.1",
+    "vue-tsc": "2.2.10"
+  },
+  "peerDependencies": {
+    "@laioutr-core/core-types": ">=0.104.0",
+    "@laioutr-core/frontend-core": ">=0.104.0",
+    "@laioutr-core/kit": ">=0.104.0",
+    "@laioutr-core/orchestr": ">=0.104.0"
+  },
+  "packageManager": "pnpm@10.11.1",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}
