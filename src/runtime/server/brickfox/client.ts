@@ -1,3 +1,5 @@
+import type { RefusedAccess } from './refusedAccess';
+
 /** brickfox's connect service. One access belongs to one sales channel there. */
 export const BRICKFOX_URL = 'https://connect.bb2.brickfox.io';
 
@@ -52,7 +54,7 @@ function refusalOf({ status, body }: Answer): BrickfoxError {
 
 export function createBrickfoxClient(
   access: BrickfoxAccess,
-  { signal, fetcher = fetch }: { signal?: AbortSignal; fetcher?: typeof fetch } = {}
+  { signal, fetcher = fetch, refused }: { signal?: AbortSignal; fetcher?: typeof fetch; refused?: RefusedAccess } = {}
 ): BrickfoxClient {
   let token: string | undefined;
 
@@ -74,12 +76,20 @@ export function createBrickfoxClient(
   }
 
   async function signIn(): Promise<string> {
+    if (refused?.has(access)) {
+      throw new BrickfoxError(
+        'brickfox refused the email or the password before, so they are not sent again. Correct them and deploy, or run check-connection.'
+      );
+    }
     const answer = await ask('/api/login_check', {
       method: 'POST',
       headers: { accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify({ username: access.email, password: access.password }),
     });
-    if (answer.status === 401) throw new BrickfoxError('brickfox refused the email or the password.');
+    if (answer.status === 401) {
+      refused?.add(access);
+      throw new BrickfoxError('brickfox refused the email or the password.');
+    }
     if (answer.status !== 200) throw refusalOf(answer);
     if (typeof answer.body.token !== 'string' || answer.body.token === '') throw refusalOf(answer);
     return answer.body.token;

@@ -37,7 +37,7 @@
       },
       {
         "label": "Productr",
-        "description": "An Owner or a Developer issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read and categories:write. The connection check reads only; the write scopes are for the catalogue, prices and stock to come. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
+        "description": "An Owner issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read and categories:write. The connection check reads only; categories:write is for the categories, the other write scopes for the products, prices and stock to come. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
         "fields": [
           {
             "name": "productrToken",

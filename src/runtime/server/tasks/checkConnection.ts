@@ -1,9 +1,8 @@
 import { z } from 'zod/v4';
 import { useRuntimeConfig } from '#imports';
-import { createBrickfoxClient } from '../brickfox/client';
 import { checkConnection } from '../checkConnection';
+import { clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
-import { createProductrClient } from '../productr/client';
 import { settingsOf } from '../settings';
 
 export default defineBrickfox.task({
@@ -14,11 +13,8 @@ export default defineBrickfox.task({
   retries: 0,
   concurrency: { max: 1, whenFull: 'skip' },
   run: async (_input, ctx) => {
-    const { brickfoxEmail, brickfoxPassword, productrToken } = settingsOf(useRuntimeConfig());
-    const found = await checkConnection(
-      createBrickfoxClient({ email: brickfoxEmail, password: brickfoxPassword }, { signal: ctx.signal }),
-      createProductrClient(productrToken, { signal: ctx.signal })
-    );
+    const { brickfox, productr } = clientsOf(settingsOf(useRuntimeConfig()), { signal: ctx.signal, checkAgain: true });
+    const found = await checkConnection(brickfox, productr);
     ctx.log.info('brickfox and Productr answered', found);
     return found;
   },
