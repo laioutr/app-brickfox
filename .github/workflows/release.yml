@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   release:
-    # Off until the package may be published: then `private` leaves package.json and the repository variable is set.
+    # Off until the repository variable is set, once npm trusts this workflow for the package.
     if: vars.NPM_RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
 

@@ -1,0 +1,12 @@
+# @laioutr/app-brickfox
+
+## 0.1.0
+
+### Minor Changes
+
+- 0e41e02: Take brickfox's categories over into Productr every hour, below one category of their own.
+- 0b3bc65: Check the connection to brickfox and Productr with a task, and set up both in the Cockpit.
+- c85f585: Hand Checkoutr's paid orders over to brickfox and take its shipments and returns over into Checkoutr, every 5 minutes.
+- 51c00a0: Take brickfox's prices, special prices, recommended prices and stock over into Productr every 5 minutes.
+- a0b2b2c: Tell brickfox what became of each product and variant: taken over, refused with a code that stays the same, or switched off.
+- 0a633ce: Take brickfox's products and variants over into Productr every 15 minutes, with a hook for a project's own mapping.

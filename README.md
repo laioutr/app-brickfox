@@ -246,7 +246,7 @@ The `@laioutr-core` packages come from Laioutr's own registry and have a licence
 project's settings in the Cockpit. A pull request from a fork gets no token, so its checks are skipped and a maintainer runs
 them before merging.
 
-`.npmrc` holds your token and is never committed. The package is not published yet: `private` is true until its first
-release. A change that users of the app notice comes with a changeset (`pnpm changeset`).
+`.npmrc` holds your token and is never committed. A change that users of the app notice comes with a changeset
+(`pnpm changeset`).
 
 MIT licensed.
