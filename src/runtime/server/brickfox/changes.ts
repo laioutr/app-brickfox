@@ -8,8 +8,9 @@ const MAX_PAGES = 2000;
  * asked for, so a page whose handling throws is handed out again by the next run; the last page is acknowledged by one
  * more read. `fullExport` starts from the beginning.
  */
-export async function* changesOf(brickfox: BrickfoxClient, list: string, { fullExport }: { fullExport: boolean }) {
-  let query: Record<string, string> = fullExport ? { acknowledge: '1', fullExport: 'true' } : { acknowledge: '1' };
+export async function* changesOf(brickfox: BrickfoxClient, list: string, { fullExport, limit }: { fullExport: boolean; limit?: number }) {
+  const every = { acknowledge: '1', ...(limit && { limit: String(limit) }) };
+  let query: Record<string, string> = { ...every, ...(fullExport && { fullExport: 'true' }) };
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const { elements, nextCursor, hasMore } = await brickfox.get(list, query);
     if (!Array.isArray(elements) || typeof nextCursor !== 'string' || nextCursor === '') {
@@ -17,7 +18,7 @@ export async function* changesOf(brickfox: BrickfoxClient, list: string, { fullE
     }
     if (elements.length > 0) yield elements as unknown[];
     else if (hasMore !== true) return;
-    query = { acknowledge: '1', cursor: nextCursor };
+    query = { ...every, cursor: nextCursor };
   }
   throw new BrickfoxError(`brickfox did not come to an end of ${list}.`);
 }

@@ -37,7 +37,7 @@
       },
       {
         "label": "Productr",
-        "description": "An Owner issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read and categories:write. The connection check reads only; categories:write is for the categories, the other write scopes for the products, prices and stock to come. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
+        "description": "An Owner issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read, categories:write, model:read and stock:read. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
         "fields": [
           {
             "name": "productrToken",
@@ -55,6 +55,24 @@
           },
           "expect": "locales"
         }
+      },
+      {
+        "label": "Products",
+        "description": "Where new products go in Productr. Make the family there first, with an attribute for each value you want from brickfox: a value goes to the attribute of the same key, and one without is left out.",
+        "fields": [
+          {
+            "name": "productrFamily",
+            "type": "text",
+            "label": "Family",
+            "description": "The key of the family new products are made in, such as default. While it is empty, no products are taken over."
+          },
+          {
+            "name": "productrFamilyVariant",
+            "type": "text",
+            "label": "Family variant",
+            "description": "The key of the family variant for products with several variants, such as defaultByColorAndSize. Its axes need the keys of brickfox's options. While it is empty, a product with several variants is refused and reported."
+          }
+        ]
       }
     ]
   }

@@ -7,19 +7,28 @@ export interface BrickfoxSettings {
   brickfoxPassword: string;
   /** A Productr API token issued for the connected system `brickfox`. */
   productrToken: string;
+  /** The key of the Productr family new products are made in. */
+  productrFamily: string;
+  /** The key of its family variant, for products with several variants. */
+  productrFamilyVariant: string;
 }
 
-const LABELS: Record<keyof BrickfoxSettings, string> = {
+type SettingName = keyof BrickfoxSettings;
+/** What every task signs in with. */
+const ACCESS: readonly SettingName[] = ['brickfoxEmail', 'brickfoxPassword', 'productrToken'];
+
+const LABELS: Record<SettingName, string> = {
   brickfoxEmail: 'brickfox email',
   brickfoxPassword: 'brickfox password',
   productrToken: 'Productr token',
+  productrFamily: 'Productr family',
+  productrFamilyVariant: 'Productr family variant',
 };
 
-/** The app's settings as this deployment holds them; every one is needed, and those missing are named. */
-export function settingsOf(runtimeConfig: Record<string, unknown>): BrickfoxSettings {
+/** The app's settings as this deployment holds them. Those the task needs beside the access and does not find are named. */
+export function settingsOf(runtimeConfig: Record<string, unknown>, ...needed: SettingName[]): BrickfoxSettings {
   const given = (runtimeConfig[BRICKFOX_APP] ?? {}) as Partial<BrickfoxSettings>;
-  const names = Object.keys(LABELS) as (keyof BrickfoxSettings)[];
-  const missing = names.filter((name) => !given[name]);
+  const missing = [...ACCESS, ...needed].filter((name) => !given[name]);
   if (missing.length > 0) {
     throw new Error(
       `Not set: ${missing.map((name) => LABELS[name]).join(', ')}. Fill it in under Configuration and deploy the environment.`

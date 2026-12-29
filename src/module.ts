@@ -18,6 +18,8 @@ const module: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
       brickfoxEmail: options.brickfoxEmail ?? '',
       brickfoxPassword: options.brickfoxPassword ?? '',
       productrToken: options.productrToken ?? '',
+      productrFamily: options.productrFamily ?? '',
+      productrFamilyVariant: options.productrFamilyVariant ?? '',
     } satisfies BrickfoxSettings;
 
     await registerLaioutrApp({ name, version, taskDirs: [resolve('./runtime/server/tasks')] });
@@ -28,3 +30,6 @@ const module: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
 });
 
 export default module;
+
+// The hook `brickfox:product` a project maps its products with, typed for its server plugins.
+export type { MapProduct, ProductRow } from './runtime/server/hooks';

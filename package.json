@@ -2,7 +2,7 @@
   "name": "@laioutr/app-brickfox",
   "version": "0.0.0",
   "private": true,
-  "description": "Connects brickfox to a Laioutr project with tasks on Laioutr Cloud. So far it brings the categories; products, prices and stock follow.",
+  "description": "Connects brickfox to a Laioutr project with tasks on Laioutr Cloud. So far it brings the categories and products; prices and stock follow.",
   "keywords": [
     "laioutr",
     "brickfox",

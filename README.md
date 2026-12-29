@@ -1,6 +1,6 @@
 # @laioutr/app-brickfox
 
-Connects [brickfox](https://www.brickfox.de) to a [Laioutr](https://laioutr.com) project. **So far it brings the categories; products, prices and stock are to come.** It is being
+Connects [brickfox](https://www.brickfox.de) to a [Laioutr](https://laioutr.com) project. **So far it brings the categories and products; prices and stock are to come.** It is being
 built to bring brickfox's catalogue, prices and stock into Productr, where they are kept; the app itself stores nothing.
 
 It is one package: its settings, its tasks and, where a storefront needs a live answer of brickfox, its server routes.
@@ -21,16 +21,20 @@ There is no service, database or admin of its own.
    Product attributes are then written as brickfox's, and one a person set in Productr stays in front of them. Prices,
    stock and categories have no such protection: the last write counts. The token ends after 366 days at the latest, and
    earlier when the person who issued it leaves the organization or loses access to Productr's API. Neither the Test nor the task proves its write scopes or its connected system.
-4. Deploy the environment: a changed setting takes effect with the next deployment.
-5. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side.
-6. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category.
+4. In Productr, make the family new products go to, with an attribute for each value you want from brickfox (see
+   [Products](#products)), and a family variant if products have several variants. Fill in their keys in the settings.
+5. Deploy the environment: a changed setting takes effect with the next deployment.
+6. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side.
+7. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category. The products follow by
+   themselves once it is through.
 
 ## Tasks
 
-| Task               | When                         | What it does                                                     |
-| ------------------ | ---------------------------- | ---------------------------------------------------------------- |
-| `check-connection` | by hand                      | Signs in at brickfox and at Productr and reads one thing of each |
-| `sync-categories`  | hourly, everything on Sunday | Takes brickfox's changed categories over into Productr           |
+| Task               | When                                   | What it does                                                      |
+| ------------------ | -------------------------------------- | ----------------------------------------------------------------- |
+| `check-connection` | by hand                                | Signs in at brickfox and at Productr and reads one thing of each  |
+| `sync-categories`  | hourly, everything on Sunday           | Takes brickfox's changed categories over into Productr            |
+| `sync-products`    | every 15 minutes, everything on Sunday | Takes brickfox's changed products and variants over into Productr |
 
 ### Categories
 
@@ -44,9 +48,52 @@ There is no service, database or admin of its own.
   counts them all. A category whose parent has not come yet sits at the top until
   a run brings both, the full one on Sunday at the latest.
 - Until the first import is through, the tree is called "brickfox (first import not finished)" and every run reads
-  everything. Do not rename it before that.
+  everything; then "brickfox (products not imported yet)" until the first products are in. Do not rename it before it is
+  called "brickfox".
 - **Known limit:** Productr hands out at most 200 KB of a tree at once, and the app fills 160 KB of it: about 400 categories without descriptions, far fewer
   with long ones. The task stops before the tree grows past that, says so, and takes nothing further.
+
+### Products
+
+- **New products go into the one family of the settings**, with the code `brickfox-` and brickfox's id. A product with
+  several variants needs the family variant of the settings, and each variant a value for its axes.
+- **A value goes to the attribute of the same key.** Case, spaces, `-` and `_` do not count, so `short_description` is
+  `shortDescription` and `Größe` is `groesse`. What has no attribute in the family is left out, and the run's log names
+  its key. Beside the attributes and options named in brickfox these are brought: `name`, `shortName`, `description`,
+  `shortDescription`, `seoTitle`, `seoDescription`, `seoKeywords`, `brand` (the manufacturer where there is no brand
+  name), `manufacturer`, `manufacturerItemNumber`, `isbn`, `customsTariffNumber`, `width`, `height`, `length`,
+  `weight`, `packageWidth`, `packageHeight`, `packageLength` and `packageWeight`.
+- A value that does not fit its attribute (a text for a number, an EAN with a wrong check digit) is left out and reported;
+  the rest of the product is taken.
+- An attribute the product itself carries takes a value of its variants only where they all agree.
+- **A SKU Productr already holds is taken over**: the variant is linked to brickfox and keeps its product, code and family.
+- A changed SKU is corrected in Productr, and the EAN with it. An EAN changed alone is not, nor is a SKU that another
+  variant in Productr holds.
+- A variant that is not active in brickfox is not made; a product none of whose variants is active is switched off.
+- A product deleted in brickfox is switched off, never deleted. One that was taken over by its SKU, and a deleted variant,
+  are only reported: change them in Productr yourself.
+- A value emptied in brickfox stays in Productr.
+- A variant Productr refuses is reported with the reason and comes again when it changes in brickfox, on Sunday at the
+  latest. A run names the first 50 problems and counts them all.
+- Images are not brought yet.
+
+#### A mapping of your own
+
+A server plugin of the storefront can change what is sent for each product, before it goes to Productr:
+
+```ts
+// server/plugins/brickfox.ts
+export default defineNitroPlugin((nitro) => {
+  nitro.hooks.hook('brickfox:product', ({ product, rows }) => {
+    for (const row of rows) if (row.family) row.family = 'shoes';
+  });
+});
+```
+
+`product` is brickfox's record as it came, `rows` one row per variant with the column names of Productr's import. Change
+`rows` in place; empty it to leave the product out. `family` is there only on the row of a new product, and only the
+attributes of the family in the settings are filled in: add those of another family yourself. A mapping that throws leaves
+its product out, with its message in the log.
 
 After brickfox refuses the email or the password, a run does not send them again in its retries, but the next scheduled run
 tries once. Correct them soon: whether brickfox locks an access after repeated failures is not documented.

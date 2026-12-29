@@ -1,25 +1,19 @@
-import { type BrickfoxCategory, categoryOf, type Texts } from './brickfoxCategory';
+import { type BrickfoxCategory, categoryOf } from './brickfoxCategory';
 import { ROOT_KEY } from './categoryKey';
+import { TREE_NAME, treeLabel } from './treeName';
 import type { BrickfoxClient } from '../brickfox/client';
+import type { Texts } from '../brickfox/values';
 import type { Category, ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
+import { nameSome } from '../nameSome';
 import { TREE_BYTES } from '../productr/client';
 import { ProductrError } from '../productr/productrError';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
-/** The refusals and deletions one run names in its log; the counts hold them all. */
-const NAMED = 50;
-
 /** The held texts with ours laid over them: a language brickfox does not send, such as a translation, stays. */
 const laidOver = (held: Texts, ours: Texts): Texts | undefined =>
   Object.entries(ours).some(([language, text]) => held[language] !== text) ? { ...held, ...ours } : undefined;
-
-/**
- * The tree's name until its first full export is through. The app keeps nothing itself, so this is what tells a later run
- * to read everything again instead of going on where brickfox stands.
- */
-const UNFINISHED = 'brickfox (first import not finished)';
 
 /** What a category takes in Productr's answer beside its texts: ids, counts and the names of the fields. */
 const ROW_BYTES = 420;
@@ -29,7 +23,7 @@ const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 async function openTree(productr: ProductrClient) {
   const root = (await productr.categoryTrees()).find((tree) => tree.key === ROOT_KEY);
   if (root) return { root, categories: await productr.categoriesOf(root.id) };
-  const label = { en: UNFINISHED };
+  const label = treeLabel(TREE_NAME.categoriesMissing);
   try {
     return { root: { ...(await productr.createCategory({ key: ROOT_KEY, label })), key: ROOT_KEY, label }, categories: [] };
   } catch (error) {
@@ -55,16 +49,13 @@ export async function syncCategories(
   { fullExport }: { fullExport: boolean }
 ) {
   const { root, categories } = await openTree(productr);
-  const isFirst = root.label.en === UNFINISHED;
+  const isFirst = root.label.en === TREE_NAME.categoriesMissing;
   const held = new Map(categories.map((category) => [category.key, category]));
   /** The categories to be put below a parent, and which; none is the top. */
   const wanted = new Map<string, BrickfoxCategory>();
   let treeBytes = categories.reduce((sum, category) => sum + bytesOf(category), 0);
   const done = { created: 0, updated: 0, moved: 0, refused: 0, deletedInBrickfox: 0, withoutParent: 0 };
-  let named = 0;
-  const report = (message: string, fields: Record<string, string>) => {
-    if ((named += 1) <= NAMED) log.warn(message, fields);
-  };
+  const report = nameSome(log);
 
   /** Stops before the tree outgrows what Productr can hand out: past that, no run could read it again. */
   function checkRoom(bytes: number) {
@@ -191,6 +182,6 @@ export async function syncCategories(
   for (const [category, reason] of unplaced) report('Productr refused to move a category', { category, reason });
   done.refused += unplaced.size;
   done.withoutParent = [...wanted.values()].filter((category) => parentIdOf(category) === undefined).length;
-  if (isFirst) await productr.updateCategory(root.id, { label: { en: 'brickfox', de: 'brickfox' }, revision: root.revision });
+  if (isFirst) await productr.updateCategory(root.id, { label: treeLabel(TREE_NAME.productsMissing), revision: root.revision });
   return done;
 }

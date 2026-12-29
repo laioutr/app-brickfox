@@ -31,6 +31,49 @@ export type CategoryTree = Pick<Category, 'id' | 'key' | 'label' | 'revision'>;
 type CategoryTexts = Partial<Pick<Category, 'label' | 'description'>>;
 export type Written = Pick<Category, 'id' | 'revision'>;
 
+/** An attribute of a family, as far as an import needs to know it. */
+export interface Attribute {
+  key: string;
+  type: string;
+  perLanguage: boolean;
+  multiple: boolean;
+  unit?: string | null;
+}
+
+export interface FamilyDetail {
+  attributes: Attribute[];
+  variants: { key: string; levels: { axes: string[]; attributes: string[] }[] }[];
+}
+
+/** What a column of an uploaded file is read as, as Productr suggests it by the column's name. */
+export interface ImportColumn {
+  column: string;
+  target: { kind: string };
+}
+
+export interface ImportRun {
+  status: string;
+  created: number;
+  changed: number;
+  unchanged: number;
+  failed: number;
+  /** The first of the rows refused; the file's header is row 1. */
+  failures: { row: number; problem: string; column: string | null }[];
+}
+
+export interface FoundProduct {
+  id: string;
+  modelCode: string | null;
+  enabled: boolean;
+}
+
+export interface HeldVariant {
+  id: string;
+  sku: string | null;
+  gtin: string | null;
+  revision: number;
+}
+
 export interface ProductrClient {
   fileColumns(): Promise<FileColumns>;
   categoryTrees(): Promise<CategoryTree[]>;
@@ -39,6 +82,21 @@ export interface ProductrClient {
   createCategory(category: CategoryTexts & { key: string; parentId?: string; slugs?: Record<string, string> }): Promise<Written>;
   updateCategory(id: string, change: CategoryTexts & { revision: number }): Promise<Written>;
   moveCategory(id: string, to: { parentId: string; revision: number }): Promise<Written>;
+  familyId(key: string): Promise<string | undefined>;
+  family(id: string): Promise<FamilyDetail>;
+  /** The variants linked to these ids of brickfox, by them. */
+  linkedVariants(externalIds: readonly string[]): Promise<Map<string, string>>;
+  /** Those of the SKUs that a variant holds. */
+  heldSkus(skus: readonly string[]): Promise<Set<string>>;
+  productByCode(code: string): Promise<FoundProduct | undefined>;
+  /** The product a variant with this SKU belongs to, with its variants. */
+  productBySku(sku: string): Promise<{ id: string; variants: HeldVariant[] } | undefined>;
+  variantsOf(productId: string): Promise<HeldVariant[]>;
+  correctVariant(id: string, codes: { sku?: string; gtin?: string; revision: number }): Promise<unknown>;
+  setEnabled(productId: string, enabled: boolean): Promise<unknown>;
+  uploadImport(csv: string): Promise<{ id: string; total: number; columns: ImportColumn[] }>;
+  startImport(id: string, columns: ImportColumn[], total: number): Promise<unknown>;
+  importRun(id: string): Promise<ImportRun>;
 }
 
 /** Productr takes a bounded number of calls a minute; a long run waits instead of failing. */
@@ -51,13 +109,27 @@ const BUSY_WAITS = 6;
  */
 export const TREE_BYTES = 160_000;
 
+const LINKS_PER_READ = 100;
+/** They go into an address, which has to stay short. */
+const SKUS_PER_READ = 50;
+/** Families are read a page at a time; no project has as many. */
+const FAMILY_PAGES = 50;
+
+/** The search finds a part of a code too, so `brickfox-1` also brings `brickfox-1234`. */
+const CODE_PAGES = 20;
+/** Products whose variants are read to find the one with a SKU. */
+const SKU_PRODUCTS = 5;
+
+const inParts = <T>(items: readonly T[], size: number) =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, part) => items.slice(part * size, (part + 1) * size));
+
 const unreadable = () => new ProductrError('Productr gave an answer that cannot be read.');
 
 export function createProductrClient(
   token: string,
   { signal, fetcher = fetch, busyWaitMs = BUSY_WAIT_MS }: { signal?: AbortSignal; fetcher?: typeof fetch; busyWaitMs?: number } = {}
 ): ProductrClient {
-  async function send(method: string, path: string, body?: object) {
+  async function send(method: string, path: string, body?: object | string) {
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     try {
       const response = await fetcher(`${PRODUCTR_URL}/${path}`, {
@@ -65,9 +137,9 @@ export function createProductrClient(
         headers: {
           accept: 'application/json',
           authorization: `Bearer ${token}`,
-          ...(body && { 'content-type': 'application/json' }),
+          ...(body && { 'content-type': typeof body === 'string' ? 'text/csv; charset=utf-8' : 'application/json' }),
         },
-        ...(body && { body: JSON.stringify(body) }),
+        ...(body && { body: typeof body === 'string' ? body : JSON.stringify(body) }),
         redirect: 'manual',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
@@ -78,7 +150,7 @@ export function createProductrClient(
     }
   }
 
-  async function ask(method: string, path: string, body?: object): Promise<Record<string, unknown>> {
+  async function ask(method: string, path: string, body?: object | string): Promise<Record<string, unknown>> {
     let answer = await send(method, path, body);
     for (let waits = 0; answer.status === 429 && waits < BUSY_WAITS; waits += 1) {
       await setTimeout(busyWaitMs, undefined, { signal });
@@ -105,6 +177,18 @@ export function createProductrClient(
     return { id, revision };
   }
 
+  async function searched(search: string, after?: string) {
+    const { products, next } = await ask('POST', 'products/search', { search, ...(after && { after }) });
+    if (!Array.isArray(products)) throw unreadable();
+    return { products: products as FoundProduct[], next: typeof next === 'string' ? next : undefined };
+  }
+
+  async function variantsOf(productId: string) {
+    const { items } = Object((await ask('GET', `products/${productId}`)).variants) as { items?: unknown };
+    if (!Array.isArray(items)) throw unreadable();
+    return items as HeldVariant[];
+  }
+
   return {
     async fileColumns() {
       const { priceLists, sources, locales } = await ask('GET', 'file-columns');
@@ -128,5 +212,79 @@ export function createProductrClient(
     createCategory: (category) => write('POST', 'categories', category),
     updateCategory: (id, change) => write('PUT', `categories/${id}`, change),
     moveCategory: (id, to) => write('POST', `categories/${id}/move`, { ...to, position: 'last' }),
+    async familyId(key) {
+      let after: unknown;
+      for (let page = 0; page < FAMILY_PAGES; page += 1) {
+        const { families, next } = await ask('GET', typeof after === 'string' ? `families?${new URLSearchParams({ after })}` : 'families');
+        if (!Array.isArray(families)) throw unreadable();
+        const found = (families as { id: string; key: string }[]).find((family) => family.key === key);
+        if (found) return found.id;
+        if (typeof next !== 'string') return undefined;
+        after = next;
+      }
+      return undefined;
+    },
+    async family(id) {
+      const { attributes, attributesMore, variants } = await ask('GET', `families/${id}`);
+      if (!Array.isArray(attributes) || !Array.isArray(variants)) throw unreadable();
+      if (attributesMore === true)
+        throw new ProductrError('The family of the settings has more attributes than Productr hands out at once.');
+      return { attributes, variants } as FamilyDetail;
+    },
+    async linkedVariants(externalIds) {
+      const linked = new Map<string, string>();
+      for (const ids of inParts(externalIds, LINKS_PER_READ)) {
+        const { found } = await ask('POST', 'external-ids/lookup', { recordType: 'variant', ids });
+        if (!Array.isArray(found)) throw unreadable();
+        for (const { externalId, recordId } of found as { externalId: string; recordId: string }[]) linked.set(externalId, recordId);
+      }
+      return linked;
+    },
+    async heldSkus(skus) {
+      const held = new Set<string>();
+      // The SKUs go as one list with commas between them, so one that holds a comma cannot be asked for.
+      for (const part of inParts(
+        skus.filter((sku) => !sku.includes(',')),
+        SKUS_PER_READ
+      )) {
+        const { items } = await ask('GET', `stock?${new URLSearchParams({ skus: part.join(',') })}`);
+        if (!Array.isArray(items)) throw unreadable();
+        for (const { sku, known } of items as { sku: string; known: boolean }[]) if (known) held.add(sku);
+      }
+      return held;
+    },
+    async productByCode(code) {
+      let after: string | undefined;
+      for (let page = 0; page < CODE_PAGES; page += 1) {
+        const { products, next } = await searched(code, after);
+        const found = products.find(({ modelCode }) => modelCode === code);
+        if (found || !next) return found;
+        after = next;
+      }
+      return undefined;
+    },
+    async productBySku(sku) {
+      const { products } = await searched(sku);
+      for (const { id } of products.slice(0, SKU_PRODUCTS)) {
+        const variants = await variantsOf(id);
+        if (variants.some((variant) => variant.sku === sku)) return { id, variants };
+      }
+      return undefined;
+    },
+    variantsOf,
+    correctVariant: (id, codes) => ask('PUT', `variants/${id}`, codes),
+    setEnabled: (productId, enabled) => ask('PUT', `products/${productId}/enabled`, { enabled }),
+    async uploadImport(csv) {
+      const { id, total, file } = await ask('POST', `imports?${new URLSearchParams({ name: 'brickfox.csv' })}`, csv);
+      const { suggested } = Object(file) as { suggested?: unknown };
+      if (typeof id !== 'string' || typeof total !== 'number' || !Array.isArray(suggested)) throw unreadable();
+      return { id, total, columns: suggested as ImportColumn[] };
+    },
+    startImport: (id, columns, total) => ask('POST', `imports/${id}/start`, { mapping: { columns }, expected: total }),
+    async importRun(id) {
+      const run = await ask('GET', `file-runs/${id}`);
+      if (typeof run.status !== 'string' || !Array.isArray(run.failures)) throw unreadable();
+      return run as unknown as ImportRun;
+    },
   };
 }
