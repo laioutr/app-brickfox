@@ -1,8 +1,8 @@
 # @laioutr/app-brickfox
 
 Connects [brickfox](https://www.brickfox.de) to a [Laioutr](https://laioutr.com) project. It brings
-brickfox's categories, products, prices and stock into Productr, where they are kept; the app itself stores nothing. **Orders
-are to come.**
+brickfox's categories, products, prices and stock into Productr, hands Checkoutr's orders over to brickfox and brings their
+shipments and returns back. The app itself stores nothing.
 
 It is one package: its settings, its tasks and, where a storefront needs a live answer of brickfox, its server routes.
 There is no service, database or admin of its own.
@@ -13,6 +13,7 @@ There is no service, database or admin of its own.
 | Tasks                      | `src/runtime/server/tasks`; run by Laioutr Cloud, shown on the environment's Tasks page |
 | brickfox's API             | `src/runtime/server/brickfox`                                                           |
 | Productr's public API      | `src/runtime/server/productr`                                                           |
+| Checkoutr's process API    | `src/runtime/server/checkoutr`                                                          |
 
 ## Setting it up
 
@@ -31,14 +32,19 @@ There is no service, database or admin of its own.
 8. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category. The products follow by
    themselves once it is through, and the prices and stock after them.
 
+9. For orders, issue a token in Checkoutr with the scopes the settings name and choose the day they begin (see
+   [Orders](#orders)). Before the first one, agree with brickfox support on the payment and shipping methods of the channel.
+
 ## Tasks
 
-| Task               | When                                   | What it does                                                      |
-| ------------------ | -------------------------------------- | ----------------------------------------------------------------- |
-| `check-connection` | by hand                                | Signs in at brickfox and at Productr and reads one thing of each  |
-| `sync-categories`  | hourly, everything on Sunday           | Takes brickfox's changed categories over into Productr            |
-| `sync-products`    | every 15 minutes, everything on Sunday | Takes brickfox's changed products and variants over into Productr |
-| `sync-prices`      | every 5 minutes, everything on Sunday  | Takes brickfox's changed prices and stock over into Productr      |
+| Task                | When                                   | What it does                                                      |
+| ------------------- | -------------------------------------- | ----------------------------------------------------------------- |
+| `check-connection`  | by hand                                | Signs in at every side that is set up and reads one thing of each |
+| `sync-categories`   | hourly, everything on Sunday           | Takes brickfox's changed categories over into Productr            |
+| `sync-products`     | every 15 minutes, everything on Sunday | Takes brickfox's changed products and variants over into Productr |
+| `sync-prices`       | every 5 minutes, everything on Sunday  | Takes brickfox's changed prices and stock over into Productr      |
+| `hand-over-orders`  | every 5 minutes                        | Hands Checkoutr's paid orders over to brickfox                    |
+| `sync-order-status` | every 5 minutes                        | Takes what brickfox shipped and got back over into Checkoutr      |
 
 ### Categories
 
@@ -129,8 +135,9 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
 - **Stock goes to the source whose key is brickfox's id of the warehouse**; case does not count, nor
   whether it is written with a space, `-` or `_`. A key starts with a letter in Productr: for the warehouse `7` name the source
   `brickfox-7`. The log names the warehouses without one. With a stock source in the settings, all warehouses are added up there instead.
-- **Do not sell by this stock before the orders reach brickfox.** The app does not send them yet, so brickfox's quantity does
-  not know what the storefront sold, and writes over what Productr took off for it.
+- **Sell by this stock only while the orders go to brickfox.** Its quantity does not know them otherwise, and writes over what
+  Productr took off for them. Productr also keeps an open order's units back until they are shipped; where brickfox takes them off
+  as well, a little less is sold than there is until then.
 - An end a person set on a regular or recommended price in Productr stays when brickfox changes the price: remove it there.
 - **The last write counts**: a price or quantity a person set in Productr is overwritten with the next change in brickfox, or
   on Sunday.
@@ -142,6 +149,43 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
 - After a change of these settings, run `brickfox.sync-prices` once with `fullExport`. The full read of Sunday starts at 04:00
   UTC, unless a run is still going on then.
 - With neither a price list nor a stock source named, and no source in Productr but `default`, the task does nothing.
+
+### Orders
+
+- **Checkoutr's orders go to brickfox once they are paid**, or authorised where the shop captures at shipment. An order is held in
+  Checkoutr first, so the buyer can no longer cancel it, and acknowledged once brickfox has it. After a lost answer it is sent
+  again, and brickfox counts it as a duplicate by its number.
+- **Orders placed before the day in the settings are never sent.** Checkoutr marks them as done, and that cannot be undone. An
+  order placed before and shipped by hand is not shipped twice that way.
+- Order numbers must be new to the channel in brickfox: one it has already is taken for the same order and only reported.
+- Amounts go with tax, after discounts, to the cent: units whose price does not divide become two positions. Units cancelled
+  before the hand-over are left out.
+- Payment and shipping method go with the code and the name they have in Checkoutr; of several shipments the first one's. brickfox
+  support assigns them, or the hook below changes them.
+- **An order that would be booked wrongly is not sent**, but reported and tried again at every run: an article that is not from
+  brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in
+  brickfox by hand and report all of it as shipped in Checkoutr.
+- **Known limit:** Productr hands out brickfox's ids of a product's first 20 variants only. An order of a later one is not sent.
+- An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
+- **What brickfox shipped is reported to Checkoutr** with carrier and tracking number, a parcel at a time where brickfox says what
+  is in it. A tracking number that comes after its lines were shipped is only reported.
+- Where the shop captures at shipment, that report is what takes the buyer's money for the shipped units.
+- **Units that came back are recorded as returned**; nothing is refunded.
+- **A cancellation in brickfox is only reported.** Written to Checkoutr it would give the money back at once: cancel the units
+  there yourself.
+- What became of each status is shown in brickfox's log of the order. The task's log names orders by their number, never a buyer.
+
+```ts
+// server/plugins/brickfox.ts
+export default defineNitroPlugin((nitro) => {
+  nitro.hooks.hook('brickfox:order', ({ order, brickfoxOrder }) => {
+    if (order.paymentMethod?.method === 'card') brickfoxOrder.paymentMethod = 'creditcard';
+  });
+});
+```
+
+`order` is Checkoutr's, `brickfoxOrder` what is sent: change it in place, but leave `orderNumber` and the positions'
+`externalId`, by which the status finds its way back. A mapping that throws holds its order back.
 
 ## What brickfox's API does that surprises
 

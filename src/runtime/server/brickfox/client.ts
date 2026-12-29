@@ -13,9 +13,24 @@ export interface BrickfoxAccess {
   password: string;
 }
 
+/** What became of an order: made, there already, made as faulty, or not made. */
+export type OrderOutcome = 'imported' | 'duplicate' | 'faulty' | 'notCreated';
+
+/** What the channel says of a status it was handed. */
+export interface StatusReport {
+  type: 'info' | 'warning' | 'error';
+  /** The order's number. */
+  externalEntityId: string;
+  message: string;
+}
+
 export interface BrickfoxClient {
   /** Reads one of the sales channel's lists, such as `orderstatus`. */
   get(list: string, query?: Record<string, string>): Promise<Record<string, unknown>>;
+  /** Hands over one order. The same number again is a duplicate, so it is safe after a lost answer. */
+  sendOrder(order: object): Promise<OrderOutcome>;
+  /** Shows in brickfox's log of each order what became of its status. */
+  reportStatus(reports: readonly StatusReport[]): Promise<void>;
 }
 
 interface Answer {
@@ -34,6 +49,12 @@ function objectOf(text: string): Record<string, unknown> {
 
 /** The channel's order status asks for a carrier mapping or an invoice number first. */
 const STATUS_BLOCKED = 'gates_not_supported';
+
+/** Extras switched on for the channel keep it from importing orders. */
+const IMPORT_BLOCKED = 'blocked_by_extras';
+const ORDERS_BLOCKED = 'Extras of the channel block the import of orders. Ask brickfox support to switch them off.';
+const ORDERS_NOT_POSSIBLE =
+  'brickfox cannot take orders right now. The next run tries again; if it stays so, ask brickfox support whether the import of orders is switched on for this channel.';
 
 function refusalOf({ status, body }: Answer): BrickfoxError {
   if (status === 404)
@@ -94,21 +115,48 @@ export function createBrickfoxClient(
     return answer.body.token;
   }
 
+  /** One call as the signed-in access. */
+  async function asSignedIn(method: string, path: string, body?: object): Promise<Answer> {
+    const send = async () => {
+      token ??= await signIn();
+      return ask(`/api/saleschannel/${path}`, {
+        method,
+        headers: { accept: 'application/json', authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) },
+        ...(body && { body: JSON.stringify(body) }),
+      });
+    };
+    const answer = await send();
+    if (answer.status !== 401) return answer;
+    // A token lasts about an hour, so a long run outlives it.
+    token = undefined;
+    return send();
+  }
+
   return {
     async get(list, query = {}) {
-      const path = `/api/saleschannel/${list}?${new URLSearchParams(query)}`;
-      const read = async () => {
-        token ??= await signIn();
-        return ask(path, { method: 'GET', headers: { accept: 'application/json', authorization: `Bearer ${token}` } });
-      };
-      let answer = await read();
-      if (answer.status === 401) {
-        // A token lasts about an hour, so a long run outlives it.
-        token = undefined;
-        answer = await read();
-      }
+      const answer = await asSignedIn('GET', `${list}?${new URLSearchParams(query)}`);
       if (answer.status !== 200) throw refusalOf(answer);
       return answer.body;
+    },
+    async sendOrder(order) {
+      const answer = await asSignedIn('POST', 'orders', { elements: [order] });
+      const { status, body } = answer;
+      if (status === 409) throw new BrickfoxError(body.reason === IMPORT_BLOCKED ? ORDERS_BLOCKED : ORDERS_NOT_POSSIBLE);
+      // Refused for what is in this one order; a 422 without a result is about the access.
+      if (status === 400 || status === 413 || (status === 422 && body.fileRejected === true)) return 'notCreated';
+      // Open whether brickfox has it, and perhaps because of this one order.
+      if (status >= 500) throw new BrickfoxTimeout(`brickfox failed on an order (${status}).`);
+      if (status !== 200) throw refusalOf(answer);
+      if (Number(body.failed) > 0) return 'faulty';
+      if (Number(body.notCreated) > 0 || body.fileRejected === true) return 'notCreated';
+      if (Number(body.imported) > 0) return 'imported';
+      if (Number(body.duplicates) > 0) return 'duplicate';
+      throw new BrickfoxError('brickfox did not say what became of an order.');
+    },
+    async reportStatus(reports) {
+      const elements = reports.map((report) => ({ action: 'orderStatusExport', ...report }));
+      const answer = await asSignedIn('POST', 'orderstatus/report', { elements });
+      if (answer.status !== 200 && answer.status !== 202) throw refusalOf(answer);
     },
   };
 }

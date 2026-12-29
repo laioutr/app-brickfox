@@ -15,7 +15,17 @@ const SMALLER_PAGES = [25, 5];
 export async function* changesOf(
   brickfox: BrickfoxClient,
   list: string,
-  { fullExport, limit, onStarted }: { fullExport: boolean; limit?: number; onStarted?: () => Promise<void> }
+  {
+    fullExport,
+    limit,
+    onStarted,
+    isAsked = true,
+  }: {
+    fullExport: boolean;
+    limit?: number;
+    onStarted?: () => Promise<void>;
+    /** Whether the list acknowledges only when asked to. */ isAsked?: boolean;
+  }
 ) {
   const limits = limit ? [limit, ...SMALLER_PAGES] : [undefined];
   let position: Record<string, string> = fullExport ? { fullExport: 'true' } : {};
@@ -25,7 +35,7 @@ export async function* changesOf(
     for (;;) {
       const [size] = limits;
       try {
-        return await brickfox.get(list, { acknowledge: '1', ...(size && { limit: String(size) }), ...position });
+        return await brickfox.get(list, { ...(isAsked && { acknowledge: '1' }), ...(size && { limit: String(size) }), ...position });
       } catch (error) {
         if (!(error instanceof BrickfoxTimeout) || limits.length === 1) throw error;
         limits.shift();

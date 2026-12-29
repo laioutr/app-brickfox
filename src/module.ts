@@ -24,6 +24,8 @@ const module: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
       productrSalePriceList: options.productrSalePriceList ?? '',
       productrRecommendedPriceList: options.productrRecommendedPriceList ?? '',
       productrStockSource: options.productrStockSource ?? '',
+      checkoutrToken: options.checkoutrToken ?? '',
+      checkoutrOrdersFrom: options.checkoutrOrdersFrom ?? '',
     } satisfies BrickfoxSettings;
 
     await registerLaioutrApp({ name, version, taskDirs: [resolve('./runtime/server/tasks')] });
@@ -35,5 +37,5 @@ const module: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
 
 export default module;
 
-// The hook `brickfox:product` a project maps its products with, typed for its server plugins.
-export type { MapProduct, ProductRow } from './runtime/server/hooks';
+// The hooks `brickfox:product` and `brickfox:order` a project maps its records with, typed for its server plugins.
+export type { BrickfoxOrder, MapOrder, MapProduct, Order, ProductRow } from './runtime/server/hooks';

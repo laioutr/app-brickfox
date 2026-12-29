@@ -19,6 +19,10 @@ export interface BrickfoxSettings {
   productrRecommendedPriceList: string;
   /** The key of the one source every warehouse goes to; empty to have each go to the source of the same key. */
   productrStockSource: string;
+  /** A token of Checkoutr's API for process systems; without one no orders are exchanged. */
+  checkoutrToken: string;
+  /** The day from which orders go to brickfox; without one none do. */
+  checkoutrOrdersFrom: string;
 }
 
 type SettingName = keyof BrickfoxSettings;
@@ -35,6 +39,8 @@ const LABELS: Record<SettingName, string> = {
   productrSalePriceList: 'Sale price list',
   productrRecommendedPriceList: 'Recommended price list',
   productrStockSource: 'Stock source',
+  checkoutrToken: 'Checkoutr token',
+  checkoutrOrdersFrom: 'Orders from',
 };
 
 /** The app's settings as this deployment holds them. Those the task needs beside the access and does not find are named. */

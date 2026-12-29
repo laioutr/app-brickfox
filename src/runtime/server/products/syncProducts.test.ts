@@ -603,6 +603,7 @@ describe('a run', () => {
     const { client, reads } = brickfoxWith([product('1')]);
     const asked: (string | undefined)[] = [];
     const slow = {
+      ...client,
       get: async (list: string, query: Record<string, string> = {}) => {
         asked.push(query.limit);
         if (query.limit === '100') throw new BrickfoxTimeout('too long');

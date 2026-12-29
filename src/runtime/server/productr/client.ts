@@ -1,12 +1,13 @@
-import { setTimeout } from 'node:timers/promises';
 import { ProductrConflict } from './productrConflict';
 import { ProductrError } from './productrError';
 import { ProductrRefusal } from './productrRefusal';
+import { type ApiAnswer, apiCaller, type ApiOptions, fieldsOf } from '../laioutrApi';
 
 /** Productr's public API. */
 export const PRODUCTR_URL = 'https://api.laioutr.cloud/pim/v1/api';
 
-const TIMEOUT_MS = 30_000;
+/** The connected system the token is issued for, whose ids the variants carry. */
+const CONNECTOR = 'brickfox';
 
 /** What a column of an import may be in this project. */
 export interface FileColumns {
@@ -105,6 +106,14 @@ export interface HeldVariant {
   revision: number;
 }
 
+/** What a product's variants are called in brickfox. */
+export interface ProductLinks {
+  code: string | null;
+  variants: Map<string, string>;
+  /** Whether the product has more variants than Productr hands out. */
+  isCut: boolean;
+}
+
 export interface ProductrClient {
   fileColumns(): Promise<FileColumns>;
   categoryTrees(): Promise<CategoryTree[]>;
@@ -124,6 +133,8 @@ export interface ProductrClient {
   productBySku(sku: string): Promise<{ productId: string; variantId: string } | undefined>;
   /** The family a product is in. */
   familyIdOf(productId: string): Promise<string | undefined>;
+  /** brickfox's ids of a product's first variants, by Productr's, and the product's code; undefined where Productr has no such product. */
+  linksOf(productId: string): Promise<ProductLinks | undefined>;
   /** A product's first variants with what a change of one names: Productr hands out no more than 20 of them. */
   firstVariantsOf(productId: string): Promise<HeldVariant[]>;
   correctVariant(id: string, codes: { sku?: string; gtin?: string; revision: number }): Promise<unknown>;
@@ -138,10 +149,6 @@ export interface ProductrClient {
   /** `amount` is the one read; Productr refuses the removal where it holds another by now. */
   removePrice(price: PriceNamed): Promise<unknown>;
 }
-
-/** Productr takes a bounded number of calls a minute; a long run waits instead of failing. */
-const BUSY_WAIT_MS = 20_000;
-const BUSY_WAITS = 6;
 
 /**
  * What a tree may grow to: Productr cuts its answer near 200,000 bytes, and translations, product counts and texts a person
@@ -185,53 +192,24 @@ function addressParts(skus: readonly string[]): string[][] {
 
 const unreadable = () => new ProductrError('Productr gave an answer that cannot be read.');
 
-export function createProductrClient(
-  token: string,
-  { signal, fetcher = fetch, busyWaitMs = BUSY_WAIT_MS }: { signal?: AbortSignal; fetcher?: typeof fetch; busyWaitMs?: number } = {}
-): ProductrClient {
-  async function send(method: string, path: string, body?: object | string) {
-    const timeout = AbortSignal.timeout(TIMEOUT_MS);
-    try {
-      const response = await fetcher(`${PRODUCTR_URL}/${path}`, {
-        method,
-        headers: {
-          accept: 'application/json',
-          authorization: `Bearer ${token}`,
-          ...(body && { 'content-type': typeof body === 'string' ? 'text/csv; charset=utf-8' : 'application/json' }),
-        },
-        ...(body && { body: typeof body === 'string' ? body : JSON.stringify(body) }),
-        redirect: 'manual',
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      return { status: response.status, text: await response.text() };
-    } catch {
-      signal?.throwIfAborted();
-      throw new ProductrError('Productr did not answer. Try again later.');
-    }
-  }
+export function createProductrClient(token: string, options: ApiOptions = {}): ProductrClient {
+  const unanswered = () => new ProductrError('Productr did not answer. Try again later.');
+  const call = apiCaller(PRODUCTR_URL, token, unanswered, options);
 
-  async function ask(method: string, path: string, body?: object | string): Promise<Record<string, unknown>> {
-    let answer = await send(method, path, body);
-    for (let waits = 0; answer.status === 429 && waits < BUSY_WAITS; waits += 1) {
-      await setTimeout(busyWaitMs, undefined, { signal });
-      answer = await send(method, path, body);
-    }
+  const ask = async (method: string, path: string, body?: object | string) => read(method, await call(method, path, body));
+
+  function read(method: string, answer: ApiAnswer): Record<string, unknown> {
     const { status, text } = answer;
     if (status === 401) throw new ProductrError('Productr refused the token: it is wrong, revoked or expired. Issue a new one.');
     if (status === 403) throw new ProductrError('The Productr token lacks a scope this app needs.');
     if (status === 409 || (status === 404 && method === 'DELETE')) throw new ProductrConflict();
-    let read: Record<string, unknown>;
-    try {
-      read = Object(JSON.parse(text)) as Record<string, unknown>;
-    } catch {
-      read = {};
-    }
-    if (status === 400 && typeof read.field === 'string') throw new ProductrRefusal(read.field);
+    const fields = fieldsOf(text);
+    if (status === 400 && typeof fields.field === 'string') throw new ProductrRefusal(fields.field);
     // An upload names its problems as the pages do.
-    const [first] = Array.isArray(read.problems) ? (read.problems as { path?: unknown; problem?: unknown }[]) : [];
+    const [first] = Array.isArray(fields.problems) ? (fields.problems as { path?: unknown; problem?: unknown }[]) : [];
     if (status === 400 && first) throw new ProductrRefusal([first.path, first.problem].filter(Boolean).join(': '));
     if (status !== 200 && status !== 201) throw new ProductrError(`Productr gave an unexpected answer (${status}).`);
-    return read;
+    return fields;
   }
 
   async function write(method: string, path: string, body: object): Promise<Written> {
@@ -344,6 +322,25 @@ export function createProductrClient(
         if (variant) return { productId: id, variantId: variant.id };
       }
       return undefined;
+    },
+    async linksOf(productId) {
+      const answer = await call('GET', `products/${encodeURIComponent(productId)}`);
+      // An id of another shop system is none Productr could have made, which it answers with a 400.
+      if (answer.status === 404 || answer.status === 400) return undefined;
+      const { identifiers, variants } = read('GET', answer) as {
+        identifiers?: { modelCode?: string | null };
+        variants?: {
+          items?: { id: string; externalIds?: { connector: string; recordType: string; externalId: string }[] }[];
+          more?: boolean;
+        };
+      };
+      if (!Array.isArray(variants?.items)) throw unreadable();
+      const links = variants.items.flatMap(({ id, externalIds = [] }) =>
+        externalIds
+          .filter(({ connector, recordType }) => connector === CONNECTOR && recordType === 'variant')
+          .map(({ externalId }) => [id, externalId] as const)
+      );
+      return { code: identifiers?.modelCode ?? null, variants: new Map(links), isCut: variants.more === true };
     },
     async firstVariantsOf(productId) {
       const { items } = Object((await ask('GET', `products/${productId}`)).variants) as { items?: unknown };

@@ -1,0 +1,236 @@
+import { describe, expect, it } from 'vitest';
+import { syncOrderStatus } from './syncOrderStatus';
+import { json, logger } from '../../../../test/fakes';
+import { createBrickfoxClient } from '../brickfox/client';
+import { createCheckoutrClient } from '../checkoutr/client';
+
+const lineIn = (lineId: string, quantity = 2, over: object = {}) => ({ lineId, quantity, fulfilled: 0, cancelled: 0, ...over });
+const orderIn = (over: object = {}) => ({
+  orderId: 'o-1',
+  number: '1001',
+  lines: [lineIn('l-a'), lineIn('l-b')],
+  reports: [],
+  returns: [],
+  ...over,
+});
+const position = (at: string, over: object = {}) => ({ externalOrderPositionId: `o-1:${at}`, orderedQuantity: 2, ...over });
+const parcel = (tracking: string, over: object = {}) => ({ carrier: 'DHL', shippingTrackingId: tracking, ...over });
+const shipped = (units: number, ...elements: object[]) => ({ status: 'shipped', shippedQuantity: units, shipments: { elements } });
+const status = (positions: object[], over: object = {}) => ({
+  externalOrderId: '1001',
+  status: 'in_progress',
+  positionStatus: { elements: positions },
+  ...over,
+});
+
+interface World {
+  pages: object[][];
+  order?: object | null;
+  /** What Checkoutr answers a write with. */
+  refuses?: { status: number; error: string };
+  reportFails?: boolean;
+}
+
+async function run({ pages, order = orderIn(), refuses, reportFails = false }: World) {
+  const reads: string[] = [];
+  const reported: any[] = [];
+  const writes: { action: string; body: any; key: string | null }[] = [];
+  const brickfox = (async (url: string | URL | Request, init: RequestInit = {}) => {
+    const { pathname, search, searchParams } = new URL(String(url));
+    if (pathname.endsWith('login_check')) return json(200, { token: 'jwt' });
+    if (init.method === 'POST') {
+      reported.push(...(JSON.parse(String(init.body)) as { elements: object[] }).elements);
+      return json(reportFails ? 500 : 202, {});
+    }
+    reads.push(search);
+    const page = Number(searchParams.get('cursor') ?? 0);
+    return json(200, { elements: pages[page] ?? [], nextCursor: String(page + 1), hasMore: page + 1 < pages.length });
+  }) as typeof fetch;
+  const checkoutr = (async (url: string | URL | Request, init: RequestInit = {}) => {
+    const action = String(url).split('/orders/')[1]!.split('/')[1];
+    if (!action) return order === null ? json(404, { error: 'not found' }) : json(200, { order });
+    if (refuses) return json(refuses.status, { error: refuses.error });
+    writes.push({ action, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
+    return json(200, {});
+  }) as typeof fetch;
+  const log = logger();
+  const done = await syncOrderStatus(
+    createBrickfoxClient({ email: 'a@example.test', password: 'x' }, { fetcher: brickfox }),
+    createCheckoutrClient('cka_x', { fetcher: checkoutr }),
+    log
+  ).catch((error: unknown) => error as Error);
+  const bodies = () => writes.map(({ action, body }) => ({ [action]: body }));
+  return { done, reads, reported, writes, bodies, log };
+}
+
+describe('what brickfox shipped', () => {
+  it('is reported with its carrier and tracking, and the page acknowledged by the next read', async () => {
+    const page = [status([position('1', shipped(2, parcel('T1'))), position('2', { shippedQuantity: 0 })])];
+    const { done, reads, bodies, reported, writes } = await run({ pages: [page] });
+    expect(reads).toEqual(['?limit=100', '?limit=100&cursor=1']);
+    expect(bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 2 }], carrier: 'DHL', tracking: ['T1'] } }]);
+    expect(writes[0]!.key).toMatch(/^[\w:-]{8,100}$/);
+    expect(done).toMatchObject({ orders: 1, fulfilments: 1 });
+    expect(reported).toEqual([
+      { type: 'info', action: 'orderStatusExport', externalEntityId: '1001', message: 'Taken over into Checkoutr' },
+    ]);
+  });
+
+  it('is only what Checkoutr does not hold yet', async () => {
+    const order = orderIn({
+      lines: [lineIn('l-a', 3, { fulfilled: 1 }), lineIn('l-b', 2, { fulfilled: 2 })],
+      reports: [{ kind: 'fulfilment', tracking: ['T1'] }],
+    });
+    const parcels = [parcel('T1', { shippedQuantity: 1 }), parcel('T2', { shippedQuantity: 2 })];
+    const page = [status([position('1', shipped(3, ...parcels)), position('2', shipped(2, parcel('T1')))])];
+    const { bodies } = await run({ pages: [page], order });
+    expect(bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 2 }], carrier: 'DHL', tracking: ['T2'] } }]);
+  });
+
+  it('goes parcel by parcel where brickfox says what is in each', async () => {
+    const page = [
+      status([
+        position('1', shipped(2, parcel('T1', { shippedQuantity: 1 }), parcel('T2', { carrier: 'UPS', shippedQuantity: 1 }))),
+        position('2', shipped(2, parcel('T2', { carrier: 'UPS', shippedQuantity: 1 }))),
+      ]),
+    ];
+    const { bodies, writes } = await run({ pages: [page] });
+    expect(bodies()).toEqual([
+      { fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }], carrier: 'DHL', tracking: ['T1'] } },
+      {
+        fulfilments: {
+          lines: [
+            { lineId: 'l-a', quantity: 1 },
+            { lineId: 'l-b', quantity: 1 },
+          ],
+          carrier: 'UPS',
+          tracking: ['T2'],
+        },
+      },
+      // brickfox shipped it without naming a parcel.
+      { fulfilments: { lines: [{ lineId: 'l-b', quantity: 1 }] } },
+    ]);
+    expect(new Set(writes.map(({ key }) => key)).size).toBe(3);
+  });
+
+  it('is one report with every number where parcels stand on every line, and no carrier where there are two', async () => {
+    const parcels = [parcel('T1'), parcel('T2', { carrier: 'UPS' })];
+    const page = [status([position('1', shipped(2, ...parcels)), position('2', shipped(2, ...parcels))])];
+    const { bodies } = await run({ pages: [page] });
+    const lines = ['l-a', 'l-b'].map((lineId) => ({ lineId, quantity: 2 }));
+    expect(bodies()).toEqual([{ fulfilments: { lines, tracking: ['T1', 'T2'] } }]);
+  });
+
+  it('of a line sent as two positions is added up', async () => {
+    const page = [status([position('1', { shippedQuantity: 1 }), position('1:2', { shippedQuantity: 1 })])];
+    expect((await run({ pages: [page] })).bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 2 }] } }]);
+  });
+
+  it('follows the status where brickfox names no quantity', async () => {
+    const page = [status([position('1', { status: 'shipped' }), position('2')])];
+    expect((await run({ pages: [page] })).bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 2 }] } }]);
+    const whole = [status([position('1')], { status: 'shipped' })];
+    expect((await run({ pages: [whole] })).bodies()).toHaveLength(1);
+  });
+
+  it('beyond what Checkoutr has left is told, and the rest reported', async () => {
+    const order = orderIn({ lines: [lineIn('l-a', 2, { cancelled: 1 })] });
+    const { bodies, reported } = await run({ pages: [[status([position('1', shipped(2))])]], order });
+    expect(bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }] } }]);
+    expect(reported[0]).toMatchObject({ type: 'warning', message: expect.stringContaining('more of a line') });
+  });
+
+  it('is never more than Checkoutr has left, parcel by parcel either', async () => {
+    const order = orderIn({ lines: [lineIn('l-a', 3, { cancelled: 1 })] });
+    const parcels = [parcel('T1', { shippedQuantity: 1 }), parcel('T2', { shippedQuantity: 2 })];
+    const { bodies } = await run({ pages: [[status([position('1', shipped(3, ...parcels))])]], order });
+    expect(bodies().map((body) => body.fulfilments.lines[0].quantity)).toEqual([1, 1]);
+  });
+
+  it('with a number that came later is told of', async () => {
+    const order = orderIn({ lines: [lineIn('l-a', 2, { fulfilled: 2 })] });
+    const { bodies, log } = await run({ pages: [[status([position('1', shipped(2, parcel('T9')))])]], order });
+    expect(bodies()).toEqual([]);
+    expect(log.lines[0]!.message).toContain('tracking number came after');
+  });
+});
+
+describe('what came back', () => {
+  it('is recorded less what was recorded before, and shipped with it where nobody said so', async () => {
+    const received = { state: 'received', withdrawnAt: null, lines: [{ lineId: 'l-b', quantity: 1 }] };
+    const order = orderIn({
+      lines: [lineIn('l-a'), lineIn('l-b', 2, { fulfilled: 2 })],
+      returns: [received, { ...received, withdrawnAt: 'x' }, { ...received, state: 'announced' }],
+    });
+    const page = [status([position('1', { returnedQuantity: 1 }), position('2', { shippedQuantity: 2, returnedQuantity: 2 })])];
+    const { bodies, done } = await run({ pages: [page], order });
+    expect(bodies()).toEqual([
+      { fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }] } },
+      {
+        returns: {
+          lines: [
+            { lineId: 'l-a', quantity: 1 },
+            { lineId: 'l-b', quantity: 1 },
+          ],
+          state: 'received',
+        },
+      },
+    ]);
+    expect(done).toMatchObject({ returns: 1 });
+  });
+});
+
+describe('a cancellation in brickfox', () => {
+  it('is told of and writes nothing', async () => {
+    const page = [status([position('1', { cancelledQuantity: 2 }), position('2', { status: 'cancelled' })])];
+    const { done, writes, log, reported } = await run({ pages: [page] });
+    expect(writes).toEqual([]);
+    expect(done).toMatchObject({ cancelledInBrickfox: 1 });
+    expect(log.lines[0]!.fields).toEqual({ order: '1001', units: '4' });
+    expect(reported[0]).toMatchObject({ type: 'warning' });
+  });
+
+  it('is not told of once Checkoutr has it', async () => {
+    const order = orderIn({ lines: [lineIn('l-a', 2, { cancelled: 2 })] });
+    const { log } = await run({ pages: [[status([position('1', { cancelledQuantity: 2 })])]], order });
+    expect(log.lines).toEqual([]);
+  });
+});
+
+describe('a page', () => {
+  const two = [status([position('1', shipped(1))]), status([position('2', shipped(1))], { externalOrderId: 'x', orderNumber: '1002' })];
+
+  it('leaves out orders this app did not send', async () => {
+    const foreign = status([{ externalOrderPositionId: 'ORD-7-1', shippedQuantity: 1 }]);
+    const { done, writes, reported } = await run({ pages: [[foreign, status([])]] });
+    expect(done).toMatchObject({ notOurs: 2, orders: 0 });
+    expect([writes, reported]).toEqual([[], []]);
+  });
+
+  it('goes on after an order Checkoutr refuses or does not know', async () => {
+    const refused = await run({ pages: [two], refuses: { status: 409, error: 'order state' } });
+    expect(refused.done).toMatchObject({ orders: 2, refused: 2 });
+    expect(refused.reported.map(({ type, externalEntityId }) => [type, externalEntityId])).toEqual([
+      ['warning', '1001'],
+      ['warning', '1002'],
+    ]);
+    expect((await run({ pages: [two], order: null })).done).toMatchObject({ refused: 2 });
+  });
+
+  it('is not acknowledged when Checkoutr fails or another write came first', async () => {
+    for (const refuses of [
+      { status: 500, error: 'down' },
+      { status: 409, error: 'order changed' },
+    ]) {
+      const { done, reads } = await run({ pages: [two], refuses });
+      expect(done).toBeInstanceOf(Error);
+      expect(reads).toHaveLength(1);
+    }
+  });
+
+  it('is acknowledged even when brickfox does not take the word on it', async () => {
+    const { done, reads } = await run({ pages: [two], reportFails: true });
+    expect(done).toMatchObject({ fulfilments: 2 });
+    expect(reads).toHaveLength(2);
+  });
+});

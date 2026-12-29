@@ -1,5 +1,6 @@
 import { createBrickfoxClient } from './brickfox/client';
 import { RefusedAccess } from './brickfox/refusedAccess';
+import { createCheckoutrClient } from './checkoutr/client';
 import { createProductrClient } from './productr/client';
 import type { BrickfoxSettings } from './settings';
 
@@ -14,3 +15,5 @@ export function clientsOf(
   if (checkAgain) refused.forget(access);
   return { brickfox: createBrickfoxClient(access, { signal, refused }), productr: createProductrClient(productrToken, { signal }) };
 }
+
+export const checkoutrOf = ({ checkoutrToken }: BrickfoxSettings, signal: AbortSignal) => createCheckoutrClient(checkoutrToken, { signal });

@@ -53,6 +53,12 @@ export function productCodeOf(externalId: string): string {
   return `brickfox-${id}-product`;
 }
 
+/** brickfox's id in a code `productCodeOf` made; undefined for any other code and for a digest. */
+export function productIdOfCode(code: string | null): string | undefined {
+  const [, id] = /^brickfox-(.+)-product$/.exec(code ?? '') ?? [];
+  return id !== undefined && !/^[\da-f]{64}$/.test(id) ? id : undefined;
+}
+
 const textOf = (value: unknown) => (['string', 'number', 'boolean'].includes(typeof value) ? String(value).trim() : '');
 
 function say(values: Values, key: string, language: string, value: unknown) {

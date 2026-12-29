@@ -100,9 +100,36 @@
             "name": "productrStockSource",
             "type": "text",
             "label": "Stock source",
-            "description": "The key of one stock source, such as default, that gets the stock of all warehouses added up. While it is empty, each warehouse goes to the source whose key is brickfox's id of the warehouse, and one without such a source is left out. The app does not send orders to brickfox yet, so do not sell by this stock before they reach it."
+            "description": "The key of one stock source, such as default, that gets the stock of all warehouses added up. While it is empty, each warehouse goes to the source whose key is brickfox's id of the warehouse, and one without such a source is left out. Sell by this stock only while the orders go to brickfox: its quantity does not know them otherwise."
           }
         ]
+      },
+      {
+        "label": "Orders",
+        "description": "An Owner issues the token in Checkoutr under API access, with the scopes orders:read, orders.pii:read, orders:ack, orders:handover, fulfilments:write and returns:write, and no others: with cancellations:write or refunds:write it could give money back, which this app never does. It ends after 366 days at the latest; fill in a new one before then. The names, addresses and emails of the buyers go to brickfox. The test shows that Checkoutr accepts the token, not that it has every scope.",
+        "fields": [
+          {
+            "name": "checkoutrToken",
+            "type": "secret",
+            "label": "Checkoutr token",
+            "description": "While it is empty, no orders are handed over and no shipments taken over."
+          },
+          {
+            "name": "checkoutrOrdersFrom",
+            "type": "text",
+            "label": "Orders from",
+            "description": "The day from which orders go to brickfox, such as 2027-01-15; it begins at midnight UTC. Orders placed before are marked as done in Checkoutr for good and never sent, so choose it with care. While it is empty, no orders are handed over."
+          }
+        ],
+        "test": {
+          "hosts": ["api.laioutr.cloud"],
+          "method": "GET",
+          "url": "https://api.laioutr.cloud/checkoutr/v1/process/orders?limit=1",
+          "headers": {
+            "Authorization": "Bearer {{checkoutrToken}}"
+          },
+          "expect": "orders"
+        }
       }
     ]
   }
