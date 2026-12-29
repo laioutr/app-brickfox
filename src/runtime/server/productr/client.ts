@@ -1,6 +1,7 @@
 import { ProductrConflict } from './productrConflict';
 import { ProductrError } from './productrError';
 import { ProductrRefusal } from './productrRefusal';
+import { ProductrUnreadable } from './productrUnreadable';
 import { type ApiAnswer, apiCaller, type ApiOptions, fieldsOf } from '../laioutrApi';
 
 /** Productr's public API. */
@@ -190,7 +191,7 @@ function addressParts(skus: readonly string[]): string[][] {
   return parts;
 }
 
-const unreadable = () => new ProductrError('Productr gave an answer that cannot be read.');
+const unreadable = () => new ProductrUnreadable('Productr gave an answer that cannot be read.');
 
 export function createProductrClient(token: string, options: ApiOptions = {}): ProductrClient {
   const unanswered = () => new ProductrError('Productr did not answer. Try again later.');

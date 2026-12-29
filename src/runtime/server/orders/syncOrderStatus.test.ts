@@ -50,7 +50,9 @@ async function run({ pages, order = orderIn(), refuses, reportFails = false, ski
   }) as typeof fetch;
   const checkoutr = (async (url: string | URL | Request, init: RequestInit = {}) => {
     const action = String(url).split('/orders/')[1]!.split('/')[1];
-    if (!action) return order === null ? json(404, { error: 'not found' }) : json(200, { order });
+    const isFirst = String(url).includes('/orders/o-1');
+    if (!action)
+      return order === null ? json(404, { error: 'not found' }) : json(200, { order: isFirst ? order : { ...order, number: '1002' } });
     if (refuses && (refuses.only ?? action) === action) return json(refuses.status, { error: refuses.error });
     writes.push({ action, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
     return json(200, {});
@@ -299,7 +301,25 @@ describe('a cancellation in brickfox', () => {
 });
 
 describe('a page', () => {
-  const two = [status([position('1', shipped(1))]), status([position('2', shipped(1))], { externalOrderId: 'x', orderNumber: '1002' })];
+  const second = position('2', { ...shipped(1), externalOrderPositionId: 'o-2:2' });
+  const two = [status([position('1', shipped(1))]), status([second], { externalOrderId: 'x', orderNumber: '1002' })];
+
+  it('writes nothing for an order whose positions are of another one, as those of a copy are', async () => {
+    const copied = position('1', { ...shipped(2, parcel('T9')), returnedQuantity: 1 });
+    for (const number of [{ orderNumber: '2002' }, { externalOrderId: undefined }]) {
+      const { done, writes, reported, reads, log } = await run({
+        pages: [[status([copied], number)]],
+        order: orderIn({ acknowledgement: null }),
+      });
+      expect(writes).toEqual([]);
+      expect(done).toMatchObject({ otherNumber: 1, fulfilments: 0 });
+      expect(log.lines[0]!.fields).toMatchObject({ positionsOf: '1001' });
+      expect(reported.map(({ type, externalEntityId }) => [type, externalEntityId])).toEqual(
+        number.orderNumber ? [['warning', '2002']] : []
+      );
+      expect(reads).toHaveLength(2);
+    }
+  });
 
   it('leaves out orders this app did not send', async () => {
     const foreign = status([{ externalOrderPositionId: 'ORD-7-1', shippedQuantity: 1 }]);

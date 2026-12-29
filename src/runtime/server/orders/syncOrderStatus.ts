@@ -12,6 +12,7 @@ import { nameSome } from '../nameSome';
 
 const ORDERS_PER_PAGE = 100;
 const UNKNOWN = 'Checkoutr does not know the order';
+const OTHER_NUMBER = 'The positions belong to an order of another number, so nothing was taken over: it may be a copy of that order';
 const NONE_KNOWN =
   'Checkoutr knows none of the orders brickfox gave a status of. Check that its token is of this environment and reaches every market. If these orders are gone for good, run this task once with skipUnknown.';
 
@@ -36,7 +37,7 @@ export async function syncOrderStatus(
   log: TaskLogger,
   { skipUnknown = false }: { skipUnknown?: boolean } = {}
 ) {
-  const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, unknown: 0, notOurs: 0 };
+  const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, unknown: 0, notOurs: 0, otherNumber: 0 };
   const report = nameSome(log);
   const toBrickfox = reportsTo(brickfox.reportStatus, log);
 
@@ -119,11 +120,19 @@ export async function syncOrderStatus(
       done.orders += 1;
       read += 1;
       const order = await checkoutr.order(status.orderId);
+      let problems: string[];
       if (!order) {
         unknown += 1;
         report(UNKNOWN, { order: status.number });
+        problems = [UNKNOWN];
+      } else if (order.number === status.number) {
+        problems = await take(status, order);
+      } else {
+        // An order copied in brickfox keeps the positions' ids, and its parcel is not for the buyer of the first one.
+        done.otherNumber += 1;
+        report(OTHER_NUMBER, { order: status.number, positionsOf: order.number });
+        problems = [OTHER_NUMBER];
       }
-      const problems = order ? await take(status, order) : [UNKNOWN];
       if (status.number === '') continue;
       reports.push({
         externalEntityId: status.number,

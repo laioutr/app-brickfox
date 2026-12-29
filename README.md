@@ -199,6 +199,8 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
 - An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
 - **What brickfox shipped is reported to Checkoutr** with carrier and tracking number, a parcel at a time where brickfox says what
   is in it. A tracking number that comes after its lines were shipped is only reported, and so is a status without quantities.
+- **A status counts only under the number its order was sent with.** An order copied in brickfox keeps the positions' ids of the first
+  one; nothing is written for it, and it is reported, so that no buyer gets another one's tracking number.
 - **Where Checkoutr knows none of the orders on a page, the run ends and the page is kept**: the token is of another environment or
   does not reach the market. Once the orders really are gone, run `sync-order-status` with `skipUnknown`.
 - Where the shop captures at shipment, that report is what takes the buyer's money for the shipped units.

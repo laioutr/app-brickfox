@@ -106,6 +106,8 @@ async function run({
   const productr = (async (url: string | URL | Request) => {
     productReads += 1;
     const id = new URL(String(url)).pathname.split('/products/')[1]!;
+    if (id === 'odd') return json(200, { identifiers: {} });
+    if (id === 'down') return json(503, {});
     if (id !== 'p1') return json(404, {});
     const linked = (variant: string) => ({
       id: `v-${variant}`,
@@ -349,6 +351,25 @@ describe('a hand-over', () => {
     const { done, steps } = await run({ pages: [[order('1'), order('2')]], answers: [answer] });
     expect((done as Error).message).toContain(words);
     expect(steps).toEqual(['handover o-1', 'send 1']);
+  });
+
+  it('goes on after an order that lacks a field or whose product cannot be read, and names no buyer', async () => {
+    const broken = [
+      order('1', { billingAddress: undefined }),
+      order('2', { market: undefined }),
+      order('3', { lines: undefined }),
+      order('4', { lines: [line('a', { productId: 'odd' })] }),
+    ];
+    const { done, steps, reasons } = await run({ pages: [[...broken, order('5')]] });
+    expect(done).toMatchObject({ handedOver: 1, notSent: 4 });
+    expect(steps).toEqual(['handover o-5', 'send 5', 'ack o-5 5']);
+    expect(reasons()).toEqual([
+      ...Array.from({ length: 3 }, () => 'it or a product of it cannot be read: TypeError'),
+      'it or a product of it cannot be read: ProductrUnreadable',
+    ]);
+    const down = await run({ pages: [[order('1', { lines: [line('a', { productId: 'down' })] }), order('2')]] });
+    expect(down.done).toBeInstanceOf(Error);
+    expect(down.steps).toEqual([]);
   });
 
   it('ends when the token may not read the buyer', async () => {

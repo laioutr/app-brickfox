@@ -9,6 +9,7 @@ import { BrickfoxTimeout } from '../brickfox/brickfoxTimeout';
 import { CheckoutrError } from '../checkoutr/checkoutrError';
 import { CheckoutrRefusal } from '../checkoutr/checkoutrRefusal';
 import { nameSome } from '../nameSome';
+import { ProductrUnreadable } from '../productr/productrUnreadable';
 
 /** What an order placed before the start is acknowledged with, so that Checkoutr does not hand it over at every run. */
 const BEFORE_START = 'before brickfox';
@@ -28,6 +29,15 @@ interface HandOverOptions {
   /** Numbers of orders a person took care of: acknowledged, never sent. */
   handledByHand?: readonly string[];
   mapOrder?: MapOrder;
+}
+
+/** Why this one order cannot go; undefined for what keeps every other one back too. */
+function reasonOf(error: unknown): string | undefined {
+  if (error instanceof CheckoutrRefusal) return error.reason;
+  if (error instanceof Unsendable) return error.message;
+  // A field it always had is missing. Not the message: it may name the buyer.
+  if (error instanceof TypeError || error instanceof ProductrUnreadable) return `it or a product of it cannot be read: ${error.name}`;
+  return undefined;
 }
 
 const isShipped = ({ lines }: Order) => lines.every(({ quantity, cancelled, fulfilled }) => fulfilled + cancelled >= quantity);
@@ -106,23 +116,23 @@ export async function handOverOrders(
   for await (const orders of checkoutr.waitingOrders()) {
     const queue = [...orders];
     for (let order = queue.shift(); order; order = unanswered === UNANSWERED ? queue.pop() : queue.shift()) {
-      if (handledByHand.includes(order.number)) {
-        done.handledByHand += 1;
-        notFound.delete(order.number);
-        await acknowledge(order, BY_HAND);
-        continue;
-      }
-      if (Date.parse(order.placedAt) < from.getTime()) {
-        done.beforeStart += 1;
-        await acknowledge(order, BEFORE_START);
-        continue;
-      }
-      if (isShipped(order)) {
-        done.shippedElsewhere += 1;
-        await acknowledge(order, SHIPPED_ELSEWHERE);
-        continue;
-      }
       try {
+        if (handledByHand.includes(order.number)) {
+          done.handledByHand += 1;
+          notFound.delete(order.number);
+          await acknowledge(order, BY_HAND);
+          continue;
+        }
+        if (Date.parse(order.placedAt) < from.getTime()) {
+          done.beforeStart += 1;
+          await acknowledge(order, BEFORE_START);
+          continue;
+        }
+        if (isShipped(order)) {
+          done.shippedElsewhere += 1;
+          await acknowledge(order, SHIPPED_ELSEWHERE);
+          continue;
+        }
         await handOver(order);
       } catch (error) {
         if (error instanceof BrickfoxTimeout && (unanswered += 1) <= UNANSWERED) {
@@ -130,11 +140,12 @@ export async function handOverOrders(
           report('brickfox did not answer for an order. The next run sends it again', { order: order.number });
           continue;
         }
-        if (!(error instanceof Unsendable || error instanceof CheckoutrRefusal)) throw error;
+        const reason = reasonOf(error);
+        if (reason === undefined) throw error;
         done.notSent += 1;
         report('An order was not sent to brickfox. It is tried again at every run', {
           order: order.number,
-          reason: error instanceof CheckoutrRefusal ? error.reason : error.message,
+          reason,
         });
       }
     }

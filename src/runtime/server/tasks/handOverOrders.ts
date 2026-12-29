@@ -11,7 +11,8 @@ export default defineBrickfox.task({
   description: "Hands Checkoutr's paid orders over to brickfox, from the day the settings name.",
   input: z.object({
     handledByHand: z
-      .array(z.string())
+      .array(z.string().max(100))
+      .max(1000)
       .optional()
       .describe('Numbers of orders entered in brickfox by hand: marked as taken over in Checkoutr and never sent.'),
   }),
