@@ -42,10 +42,10 @@ There is no service, database or admin of its own.
 - A category deleted in brickfox is only reported in the run's log: remove it in Productr yourself.
 - A category Productr refuses is reported in the log and passed over. A run names the first 50 refusals and deletions and
   counts them all. A category whose parent has not come yet sits at the top until
-  a run brings both.
+  a run brings both, the full one on Sunday at the latest.
 - Until the first import is through, the tree is called "brickfox (first import not finished)" and every run reads
   everything. Do not rename it before that.
-- **Known limit:** Productr hands out at most 200 KB of a tree at once: about 500 categories without descriptions, far fewer
+- **Known limit:** Productr hands out at most 200 KB of a tree at once, and the app fills 160 KB of it: about 400 categories without descriptions, far fewer
   with long ones. The task stops before the tree grows past that, says so, and takes nothing further.
 
 After brickfox refuses the email or the password, a run does not send them again in its retries, but the next scheduled run

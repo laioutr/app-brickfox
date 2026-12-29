@@ -37,9 +37,15 @@ function brickfoxWith(...pages: Sent[][]) {
 }
 
 /** Productr's categories, kept as its API keeps them: keys and slugs once each, a revision per write. */
-function productr({ refuse = [], down = [], cut = false }: { refuse?: string[]; down?: string[]; cut?: boolean } = {}) {
+function productr({
+  maxDepth = 99,
+  refuse = [],
+  down = [],
+  cut = false,
+}: { maxDepth?: number; refuse?: string[]; down?: string[]; cut?: boolean } = {}) {
   const rows: (Category & { slugs: Record<string, string> })[] = [];
   const writes: string[] = [];
+  const depthOf = (id: string | null | undefined): number => (id ? 1 + depthOf(rows.find((row) => row.id === id)?.parentId) : 0);
   const refused = (field: string) => json(400, { error: 'refused', field });
   const fetcher = (async (url: string | URL | Request, init: RequestInit = {}) => {
     const { pathname, searchParams } = new URL(String(url));
@@ -54,6 +60,7 @@ function productr({ refuse = [], down = [], cut = false }: { refuse?: string[]; 
       if (down.includes(body.key)) return json(500, {});
       if (refuse.includes(body.key)) return refused('label: missing');
       if (rows.some((row) => row.key === body.key)) return refused('key: keyTaken');
+      if (depthOf(body.parentId) >= maxDepth) return refused('parentId: tooDeep');
       const slugs = body.slugs ?? { '': body.key };
       if (rows.some((row) => Object.entries(slugs).some(([language, slug]) => row.slugs[language] === slug)))
         return refused('slugs: slugTaken');
@@ -196,8 +203,22 @@ describe('syncCategories', () => {
     const to = productr();
     const many = Array.from({ length: 60 }, (_, index) => ({ id: String(index), text: 'x'.repeat(5000) }));
     await expect(run(brickfoxWith(many), to)).rejects.toThrow('reached the size');
-    expect(JSON.stringify(to.rows).length).toBeLessThan(200_000);
-    expect(to.rows.length).toBeGreaterThan(30);
+    expect(JSON.stringify(to.rows).length).toBeLessThan(170_000);
+    expect(to.rows.length).toBeGreaterThan(25);
+  });
+
+  it('does not count a refused category against the room', async () => {
+    const many = Array.from({ length: 45 }, (_, index) => ({ id: String(index), text: 'x'.repeat(4500) }));
+    const to = productr({ refuse: many.map(({ id }) => categoryKeyOf(id)) });
+    expect(await run(brickfoxWith([...many, { id: '99' }]), to)).toMatchObject({ created: 1, refused: 45 });
+  });
+
+  it('takes a child whose parent is still too deep and moves up in the same page', async () => {
+    const to = productr({ maxDepth: 3 });
+    await run(brickfoxWith([{ id: '1' }, { id: '2', parent: '1' }]), to);
+    const done = await run(brickfoxWith([{ id: '2' }, { id: '3', parent: '2' }]), to);
+    expect(to.parentOf('3')).toBe(categoryKeyOf('2'));
+    expect(done).toMatchObject({ created: 1, refused: 0 });
   });
 
   it('says what holds the place of its tree', async () => {
@@ -303,8 +324,10 @@ describe('categoryOf', () => {
   });
 
   it('reads entities and a language written another way', () => {
-    const elements = [{ name: 'K&uuml;che &#38; Bad &#x20AC; &foo; &#99999999;', language: { shortIsoCode: 'de_AT' } }];
-    expect(categoryOf({ externalId: '1', descriptions: { elements } })!.label).toEqual({ 'de-AT': 'Küche & Bad € &foo; &#99999999;' });
+    const elements = [{ name: 'K&uuml;che &#38; Bad &#x20AC; &foo; &constructor; &#99999999;', language: { shortIsoCode: 'de_AT' } }];
+    expect(categoryOf({ externalId: '1', descriptions: { elements } })!.label).toEqual({
+      'de-AT': 'Küche & Bad € &foo; &constructor; &#99999999;',
+    });
     expect(categoryOf({ externalId: '1', descriptions: { elements: [{ name: 'A', language: { shortIsoCode: 'DE' } }] } })!.label).toEqual({
       de: 'A',
     });

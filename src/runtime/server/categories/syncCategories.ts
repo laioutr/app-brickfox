@@ -4,7 +4,7 @@ import type { BrickfoxClient } from '../brickfox/client';
 import type { Category, ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
-import { TREE_ANSWER_BYTES } from '../productr/client';
+import { TREE_BYTES } from '../productr/client';
 import { ProductrError } from '../productr/productrError';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
@@ -67,11 +67,10 @@ export async function syncCategories(
   };
 
   /** Stops before the tree outgrows what Productr can hand out: past that, no run could read it again. */
-  function makeRoom(bytes: number) {
-    if (treeBytes + bytes > TREE_ANSWER_BYTES) {
+  function checkRoom(bytes: number) {
+    if (treeBytes + bytes > TREE_BYTES) {
       throw new ProductrError(`The category tree has reached the size Productr hands out at once (${held.size} categories).`);
     }
-    treeBytes += bytes;
   }
 
   /** Runs one write; a refusal is counted and named, and answers undefined. */
@@ -88,9 +87,13 @@ export async function syncCategories(
 
   async function create(category: BrickfoxCategory, parentId: string): Promise<Category | undefined> {
     const { key, label, description, slugs } = category;
-    const body = { key, label, description, parentId };
-    makeRoom(ROW_BYTES + bytesOf({ key, label, description, slugs }));
-    const made = await attempt(category.externalId, async () => {
+    if (Object.keys(label).length === 0) report('A category came without a name', { category: category.externalId });
+    const bytes = ROW_BYTES + bytesOf({ key, label, description, slugs });
+    checkRoom(bytes);
+    let below = parentId;
+    const createBelow = async (id: string) => {
+      below = id;
+      const body = { key, label, description, parentId: id };
       try {
         return await productr.createCategory({ ...body, slugs });
       } catch (error) {
@@ -98,21 +101,33 @@ export async function syncCategories(
         if (error instanceof ProductrRefusal && /^slugs[^;]*: slugTaken$/.test(error.reason)) return productr.createCategory(body);
         throw error;
       }
+    };
+    const made = await attempt(category.externalId, async () => {
+      try {
+        return await createBelow(parentId);
+      } catch (error) {
+        // The parent may have to move first (too deep where it is now): made at the top, it is moved with the page's others.
+        if (parentId !== root.id && error instanceof ProductrRefusal && error.reason.startsWith('parentId')) return createBelow(root.id);
+        throw error;
+      }
     });
     if (!made) return undefined;
+    treeBytes += bytes;
     done.created += 1;
-    return { id: made.id, key, parentId, label, description, revision: made.revision };
+    return { id: made.id, key, parentId: below, label, description, revision: made.revision };
   }
 
   async function update(category: BrickfoxCategory, current: Category) {
     const label = laidOver(current.label, category.label);
     const description = laidOver(current.description, category.description);
     if (!label && !description) return;
-    makeRoom(Math.max(0, bytesOf({ ...current, ...(label && { label }), ...(description && { description }) }) - bytesOf(current)));
     const parts = { ...(label && { label }), ...(description && { description }) };
+    const bytes = bytesOf({ ...current, ...parts }) - bytesOf(current);
+    if (bytes > 0) checkRoom(bytes);
     const next = await attempt(category.externalId, () => productr.updateCategory(current.id, { ...parts, revision: current.revision }));
     if (!next) return;
     Object.assign(current, parts, { revision: next.revision });
+    treeBytes += bytes;
     done.updated += 1;
   }
 

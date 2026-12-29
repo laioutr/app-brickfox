@@ -45,8 +45,11 @@ export interface ProductrClient {
 const BUSY_WAIT_MS = 20_000;
 const BUSY_WAITS = 6;
 
-/** Productr cuts a longer answer. */
-export const TREE_ANSWER_BYTES = 198_000;
+/**
+ * What a tree may grow to: Productr cuts its answer near 200,000 bytes, and translations, product counts and texts a person
+ * adds there take room too.
+ */
+export const TREE_BYTES = 160_000;
 
 const unreadable = () => new ProductrError('Productr gave an answer that cannot be read.');
 

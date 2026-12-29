@@ -24,24 +24,32 @@ export interface BrickfoxCategory {
 const objectOf = (value: unknown) => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
 const idOf = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
 
-const ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  auml: 'ä',
-  ouml: 'ö',
-  uuml: 'ü',
-  Auml: 'Ä',
-  Ouml: 'Ö',
-  Uuml: 'Ü',
-  szlig: 'ß',
-};
+const ENTITIES = new Map(
+  Object.entries({
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    auml: 'ä',
+    ouml: 'ö',
+    uuml: 'ü',
+    Auml: 'Ä',
+    Ouml: 'Ö',
+    Uuml: 'Ü',
+    szlig: 'ß',
+    eacute: 'é',
+    egrave: 'è',
+    ndash: '–',
+    mdash: '—',
+    euro: '€',
+    frac12: '½',
+  })
+);
 
 const decoded = (entity: string, name: string) => {
-  if (!name.startsWith('#')) return ENTITIES[name] ?? entity;
+  if (!name.startsWith('#')) return ENTITIES.get(name) ?? entity;
   const code = /^#x/i.test(name) ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1));
   return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
 };
@@ -51,7 +59,7 @@ const plainText = (value: unknown, chars: number) =>
   typeof value === 'string' ?
     value
       .replace(/<[^>]*>/g, ' ')
-      .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, decoded)
+      .replace(/&(#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi, decoded)
       // Productr's database takes neither a control character nor half of an emoji.
       .replace(/[\p{Cc}\p{Cs}]/gu, ' ')
       .replace(/\s+/g, ' ')
