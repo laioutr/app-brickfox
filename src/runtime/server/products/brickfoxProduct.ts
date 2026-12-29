@@ -1,6 +1,12 @@
+import { createHash } from 'node:crypto';
 import { sameKey } from './familyModel';
 import { elementsOf, idOf, languageOf, objectOf } from '../brickfox/values';
 import { categoryKeyOf } from '../categories/categoryKey';
+
+/** Productr searches for at most 100 characters, and a code is that plus what stands around the id. */
+const PLAIN_ID_CHARS = 64;
+/** What Productr takes as a SKU or as the id of a linked variant. */
+const CODE_CHARS = 200;
 
 /** What brickfox says of one attribute: its values by language, `''` for those without one. */
 export type Said = Map<string, string[]>;
@@ -9,6 +15,7 @@ export type Values = Map<string, Said>;
 
 export interface BrickfoxVariant {
   externalId: string;
+  /** Empty for none, and for one longer than Productr takes. */
   sku: string;
   ean: string;
   active: boolean;
@@ -29,9 +36,18 @@ export interface BrickfoxProduct {
   variants: BrickfoxVariant[];
   /** The attributes and options brickfox's users named, as they are written there. */
   named: string[];
+  /** Variants without an id Productr could link them by. */
+  unnamedVariants: number;
 }
 
-export const productCodeOf = (externalId: string) => `brickfox-${externalId}`;
+/**
+ * The product's code in Productr. It ends in a word of its own, because Productr finds a code by a part of it:
+ * `brickfox-1` would bring every id that starts with 1.
+ */
+export function productCodeOf(externalId: string): string {
+  const id = externalId.length <= PLAIN_ID_CHARS ? externalId : createHash('sha256').update(externalId).digest('hex');
+  return `brickfox-${id}-product`;
+}
 
 const textOf = (value: unknown) => (['string', 'number', 'boolean'].includes(typeof value) ? String(value).trim() : '');
 
@@ -46,6 +62,27 @@ function say(values: Values, key: string, language: string, value: unknown) {
 /** The fields of brickfox's own that go to the attribute of the same key, where the family has one. */
 const TEXTS = ['name', 'shortName', 'description', 'shortDescription', 'seoTitle', 'seoDescription', 'seoKeywords'];
 const MEASURES = ['width', 'height', 'length', 'weight', 'packageWidth', 'packageHeight', 'packageLength', 'packageWeight'];
+/** brickfox names a unit in words of its users' languages; Productr knows its sign. */
+const UNIT_SIGNS = new Map(
+  Object.entries({
+    millimeter: 'mm',
+    millimetre: 'mm',
+    zentimeter: 'cm',
+    centimeter: 'cm',
+    centimetre: 'cm',
+    dezimeter: 'dm',
+    meter: 'm',
+    metre: 'm',
+    milligramm: 'mg',
+    milligram: 'mg',
+    gramm: 'g',
+    gram: 'g',
+    kilogramm: 'kg',
+    kilogram: 'kg',
+    kilo: 'kg',
+    tonne: 't',
+  })
+);
 const PLAIN = ['manufacturerItemNumber', 'isbn', 'customsTariffNumber'];
 
 function sayTexts(values: Values, descriptions: unknown) {
@@ -78,9 +115,14 @@ function sayFields(values: Values, record: Record<string, unknown>) {
   sayTexts(own, record.descriptions);
   for (const key of PLAIN) say(own, key, '', record[key]);
   for (const key of MEASURES) {
-    const { value, unit } = objectOf(record[key]);
-    const { code, name } = objectOf(unit);
-    say(own, key, '', [textOf(value), textOf(unit) || textOf(code) || textOf(name)].filter(Boolean).join(' '));
+    const { measurement, unit } = objectOf(record[key]);
+    const number = textOf(measurement);
+    if (number === '') continue;
+    const names = elementsOf(objectOf(unit).descriptions)
+      .map(({ name }) => textOf(name))
+      .filter(Boolean);
+    const sign = names.map((name) => UNIT_SIGNS.get(name.toLowerCase())).find(Boolean) ?? names[0];
+    say(own, key, '', [number, sign].filter(Boolean).join(' '));
   }
   for (const [key, said] of own) values.set(key, said);
 }
@@ -100,16 +142,18 @@ export function productOf(record: unknown): BrickfoxProduct | undefined {
   if (!makers.has('brand') && !values.has('brand')) say(makers, 'brand', '', manufacturer);
   for (const [key, said] of makers) values.set(key, said);
 
-  const variants = elementsOf(product.variations).flatMap((variation): BrickfoxVariant[] => {
+  const variations = elementsOf(product.variations);
+  const variants = variations.flatMap((variation): BrickfoxVariant[] => {
     const id = idOf(variation.externalId);
-    if (id === '') return [];
+    if (id.trim() === '' || id.length > CODE_CHARS) return [];
+    const sku = textOf(variation.itemNumber);
     const own: Values = new Map();
     named.push(...sayNamed(own, variation));
     sayFields(own, variation);
     return [
       {
         externalId: id,
-        sku: textOf(variation.itemNumber),
+        sku: sku.length > CODE_CHARS ? '' : sku,
         ean: textOf(variation.ean),
         active: variation.status !== false,
         deleted: variation.deleted === true,
@@ -128,5 +172,6 @@ export function productOf(record: unknown): BrickfoxProduct | undefined {
     values,
     variants,
     named: named.filter(Boolean),
+    unnamedVariants: variations.length - variants.length,
   };
 }

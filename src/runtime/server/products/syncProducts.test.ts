@@ -3,6 +3,7 @@ import { readFamily } from './familyModel';
 import { csvOf, filesOf } from './importFile';
 import { isGtin } from './productRows';
 import { isWeeklyProductExport, type MapProduct, syncProducts } from './syncProducts';
+import { BrickfoxTimeout } from '../brickfox/brickfoxTimeout';
 import { createBrickfoxClient } from '../brickfox/client';
 import { categoryKeyOf } from '../categories/categoryKey';
 import { TREE_NAME } from '../categories/treeName';
@@ -66,11 +67,17 @@ const ATTRIBUTES = [
   attribute('color', 'select'),
   attribute('sku'),
 ];
+const FAMILIES: Record<string, { key: string; attributes: object[]; variants: object[] }> = {
+  f1: { key: 'default', attributes: ATTRIBUTES, variants: [{ key: 'byColor', levels: [{ axes: ['color'], attributes: ['weight'] }] }] },
+  f2: { key: 'shoes', attributes: [attribute('name', 'text', { perLanguage: true })], variants: [] },
+};
+const measured = (measurement: number, name: string) => ({ measurement, unit: { descriptions: inGerman({ name }) } });
 
 interface Held {
   id: string;
   code: string | null;
   enabled?: boolean;
+  family?: string;
   variants: { id: string; sku: string | null; gtin?: string; externalId?: string }[];
 }
 /** Productr as far as the sync asks it: what it holds, and the imports it was sent. */
@@ -78,24 +85,30 @@ function productrWith({
   held = [],
   tree = TREE_NAME.done,
   busy = 0,
-  failures = [],
+  refuses = () => undefined,
+  unreadable = () => false,
   status = 'done',
   ignored = [],
 }: {
   held?: Held[];
   tree?: string | null;
   busy?: number;
-  failures?: object[];
+  /** Productr's refusal of one row. */
+  refuses?: (row: Row) => { problem: string; column: string | null } | undefined;
+  /** A file it does not read at all. */
+  unreadable?: (rows: Row[]) => boolean;
   status?: string;
   ignored?: string[];
 } = {}) {
   const imports: Row[][] = [];
   const writes: { path: string; body: unknown }[] = [];
   const starts: { mapping: unknown; expected: number }[] = [];
+  const addresses: string[] = [];
   let busyLeft = busy;
   const variants = held.flatMap((one) => one.variants);
   const fetcher = (async (url: string | URL | Request, init: RequestInit = {}) => {
     const { pathname, searchParams } = new URL(String(url));
+    addresses.push(String(url));
     const path = pathname.split('/v1/api/')[1]!;
     const [list, id, action] = path.split('/');
     const body = () => JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -116,11 +129,11 @@ function productrWith({
       case 'file-columns':
         return json(200, { priceLists: [], sources: [], locales: ['de', 'en'] });
       case 'families':
-        if (id === undefined)
-          return searchParams.has('after') ?
-              json(200, { families: [{ id: 'f1', key: 'default' }] })
-            : json(200, { families: [], next: 'n' });
-        return json(200, { attributes: ATTRIBUTES, variants: [{ key: 'byColor', levels: [{ axes: ['color'], attributes: ['weight'] }] }] });
+        if (id !== undefined) return json(200, FAMILIES[id]);
+        // The second family is on a second page.
+        return searchParams.has('after') ?
+            json(200, { families: [{ id: 'f2', key: 'shoes' }] })
+          : json(200, { families: [{ id: 'f1', key: 'default' }], next: 'n' });
       case 'external-ids': {
         const ids = body().ids as string[];
         return json(200, {
@@ -138,10 +151,15 @@ function productrWith({
             .map((sku) => ({ sku, known: variants.some((one) => one.sku === sku) })),
         });
       case 'products': {
-        if (id !== 'search')
+        if (id !== 'search') {
+          const one = held.find((product) => product.id === id)!;
+          const all = one.variants.map((variant) => ({ gtin: null, revision: 5, ...variant }));
+          if (action === 'variants') return json(200, { variants: all.filter(({ sku }) => sku?.includes(searchParams.get('search')!)) });
           return json(200, {
-            variants: { items: held.find((one) => one.id === id)!.variants.map((one) => ({ gtin: null, revision: 5, ...one })) },
+            product: { family: { id: one.family ?? 'f1' } },
+            variants: { items: all.slice(0, 20), more: all.length > 20 },
           });
+        }
         const { search, after } = body() as { search: string; after?: string };
         const found = held.filter((one) => one.code?.includes(search) || one.variants.some(({ sku }) => sku?.includes(search)));
         // One a page, so that a code found on a later page is read on to.
@@ -159,23 +177,29 @@ function productrWith({
           return json(200, { id });
         }
         const rows = rowsIn(String(init.body));
+        if (unreadable(rows)) return json(400, { error: 'refused', problems: [{ path: '', problem: 'tooManyColumns' }] });
         imports.push(rows);
         const header = String(init.body).split('\n')[0]!.split(',');
         const suggested = header.map((column) => ({ column, target: { kind: ignored.includes(column) ? 'ignore' : 'x' } }));
         return json(201, { id: `run-${imports.length}`, total: rows.length, file: { header, suggested } });
       }
-      default:
+      default: {
+        const rows = imports.at(-1)!;
+        const failures = rows.flatMap((row, at) => {
+          const refusal = refuses(row);
+          return refusal ? [{ row: at + 2, ...refusal }] : [];
+        });
         return json(200, {
           status,
-          created: imports.at(-1)!.length - failures.length,
+          created: rows.length - failures.length,
           changed: 0,
-          unchanged: 0,
           failed: failures.length,
-          failures,
+          failures: failures.slice(0, 20),
         });
+      }
     }
   }) as typeof fetch;
-  return { imports, writes, starts, client: createProductrClient('prt_x', { fetcher }) };
+  return { imports, writes, starts, addresses, client: createProductrClient('prt_x', { fetcher }) };
 }
 
 function logger() {
@@ -212,7 +236,7 @@ describe('a product new to Productr', () => {
           { code: 'laserfarbe', values: { elements: [{ value: 'rot' }] } },
         ],
       },
-      variations: { elements: [variation('1-1', { ean: '4006381333931', weight: { value: '1,5', unit: { code: 'g' } } })] },
+      variations: { elements: [variation('1-1', { ean: '4006381333931', weight: measured(1.5, 'Gramm') })] },
     });
     const { done, says } = await run(brickfoxWith([record]), productr);
 
@@ -222,7 +246,7 @@ describe('a product new to Productr', () => {
           external_id: '1-1',
           sku: 'SKU-1-1',
           gtin: '4006381333931',
-          product_code: 'brickfox-1',
+          product_code: 'brickfox-1-product',
           family: 'default',
           enabled: 'true',
           categories: `${categoryKeyOf('7')}|${categoryKeyOf('8')}`,
@@ -242,19 +266,19 @@ describe('a product new to Productr', () => {
 
   it('leaves out a value that does not fit its attribute, and a wrong EAN, and keeps the rest', async () => {
     const productr = productrWith();
-    const record = product('1', { variations: { elements: [variation('1-1', { ean: '4006381333930', weight: { value: 'heavy' } })] } });
+    const record = product('1', { variations: { elements: [variation('1-1', { ean: '4006381333930', weight: measured(1, 'Stück') })] } });
     const { done, says } = await run(brickfoxWith([record]), productr);
     expect(productr.imports[0]![0]).toMatchObject({ sku: 'SKU-1-1', 'name.de': 'Produkt 1' });
     expect(productr.imports[0]![0]).not.toHaveProperty('gtin');
-    expect(says('do not fit')).toEqual({ product: '1', attributes: 'ean, weight' });
+    expect(says('do not fit')).toEqual({ product: '1', attributes: 'weight, ean' });
     expect(done.valuesLeftOut).toBe(2);
   });
 
   it('takes the family variant for several variants, with the values each differs in on its own row', async () => {
     const productr = productrWith();
     const variations = [
-      variation('a', { ...colour('rot'), weight: { value: 1, unit: 'kg' } }),
-      variation('b', { ...colour('blau'), weight: { value: 2, unit: 'kg' } }),
+      variation('a', { ...colour('rot'), weight: measured(1, 'Kilogramm') }),
+      variation('b', { ...colour('blau'), weight: measured(2, 'kg') }),
       variation('c', { ...colour('grau'), status: false }),
     ];
     await run(brickfoxWith([product('1', { variations: { elements: variations } })]), productr, { familyVariant: 'byColor' });
@@ -262,7 +286,8 @@ describe('a product new to Productr', () => {
     expect(more).toEqual([]);
     expect(first).toMatchObject({ family_variant: 'byColor', color: 'rot', weight: '1 kg', 'name.de': 'Produkt 1' });
     expect(second).toMatchObject({ family_variant: 'byColor', color: 'blau', weight: '2 kg' });
-    expect(second).not.toHaveProperty('name.de');
+    // On every row, so that one refused does not leave the product without a name.
+    expect(second).toHaveProperty(['name.de'], 'Produkt 1');
   });
 
   it('is a plain product when it has one variant without the axes', async () => {
@@ -288,7 +313,7 @@ describe('a product new to Productr', () => {
 });
 
 describe('a product Productr holds', () => {
-  const linked = (sku = 'SKU-1-1'): Held => ({ id: 'p1', code: 'brickfox-1', variants: [{ id: 'v1', sku, externalId: '1-1' }] });
+  const linked = (sku = 'SKU-1-1'): Held => ({ id: 'p1', code: 'brickfox-1-product', variants: [{ id: 'v1', sku, externalId: '1-1' }] });
 
   it('goes by the link alone, so a family or code changed there stays', async () => {
     const productr = productrWith({ held: [linked()] });
@@ -308,7 +333,7 @@ describe('a product Productr holds', () => {
     await run(brickfoxWith([product('1', { variations: { elements: [variation('1-2'), variation('1-1')] } })]), productr);
     expect(productr.imports[0]).toEqual([
       { external_id: '1-1', enabled: 'true', 'name.de': 'Produkt 1' },
-      { external_id: '1-2', sku: 'SKU-1-2', product_id: 'p1', enabled: 'true' },
+      { external_id: '1-2', sku: 'SKU-1-2', product_id: 'p1', enabled: 'true', 'name.de': 'Produkt 1' },
     ]);
   });
 
@@ -316,6 +341,16 @@ describe('a product Productr holds', () => {
     const productr = productrWith({ held: [linked('OLD')] });
     await run(brickfoxWith([product('1', { variations: { elements: [variation('1-1', { ean: '4006381333931' })] } })]), productr);
     expect(productr.writes).toEqual([{ path: 'variants/v1', body: { sku: 'SKU-1-1', gtin: '4006381333931', revision: 5 } }]);
+  });
+
+  it('gets a new variant into its own product though another holds the SKU brickfox gave it', async () => {
+    const held = [
+      { id: 'p2', code: 'other', variants: [{ id: 'v2', sku: 'SKU-1-1' }] },
+      { id: 'p1', code: 'taken over', variants: [{ id: 'v1', sku: 'OLD', externalId: '1-1' }] },
+    ];
+    const productr = productrWith({ held });
+    await run(brickfoxWith([product('1', { variations: { elements: [variation('1-1'), variation('1-2')] } })]), productr);
+    expect(productr.imports[0]!.map((row) => row.product_id)).toEqual([undefined]);
   });
 
   it('gets no second product for a new variant when it cannot be found', async () => {
@@ -326,11 +361,119 @@ describe('a product Productr holds', () => {
   });
 });
 
+describe('what Productr refuses', () => {
+  const linked = (id: string, more: Partial<Held> = {}): Held => ({
+    id: `p${id}`,
+    code: `brickfox-${id}-product`,
+    variants: [{ id: `v${id}`, sku: `SKU-${id}-1`, externalId: `${id}-1` }],
+    ...more,
+  });
+
+  it('costs one value and not the variant, nor its switching off', async () => {
+    const refuses = (row: Row) => (row.brand ? { problem: 'pattern', column: 'brand' } : undefined);
+    const productr = productrWith({ held: [linked('1')], refuses });
+    const { done, says } = await run(brickfoxWith([product('1', { status: false, manufacturer: { name: 'Acme' } })]), productr);
+    expect(productr.imports.at(-1)).toEqual([{ external_id: '1-1', enabled: 'false', 'name.de': 'Produkt 1' }]);
+    expect(says('did not take a value')).toEqual({ product: '1', column: 'brand', problem: 'pattern' });
+    expect(done).toMatchObject({ refused: 0, valuesLeftOut: 1 });
+  });
+
+  it('sends an axis changed in brickfox once and then without it', async () => {
+    const refuses = (row: Row) => (row.color ? { problem: 'axisChanged', column: 'color' } : undefined);
+    const productr = productrWith({ held: [linked('1')], refuses });
+    await run(brickfoxWith([product('1', { variations: { elements: [variation('1-1', colour('neu'))] } })]), productr, {
+      familyVariant: 'byColor',
+    });
+    expect(productr.imports.at(-1)).toEqual([{ external_id: '1-1', enabled: 'true', 'name.de': 'Produkt 1' }]);
+  });
+
+  it('leaves a product of another family every value its family has', async () => {
+    // Productr names one attribute at a time.
+    const refuses = (row: Row) => {
+      const column = ['brand', 'weight'].find((name) => row[name]);
+      return column ? { problem: 'unknownAttribute', column } : undefined;
+    };
+    const record = product('1', {
+      manufacturer: { name: 'Acme' },
+      variations: { elements: [variation('1-1', { weight: measured(1, 'kg') })] },
+    });
+    const held = productrWith({ held: [linked('1', { family: 'f2' })], refuses });
+    await run(brickfoxWith([record]), held);
+    expect(held.imports).toHaveLength(2);
+    expect(held.imports[1]).toEqual([{ external_id: '1-1', enabled: 'true', 'name.de': 'Produkt 1' }]);
+
+    const made = productrWith({ refuses });
+    const mapProduct: MapProduct = ({ rows }) => {
+      rows[0]!.family = 'shoes';
+    };
+    await run(brickfoxWith([record]), made, { mapProduct });
+    expect(made.imports).toHaveLength(2);
+    expect(made.imports[1]![0]).toMatchObject({ family: 'shoes', 'name.de': 'Produkt 1' });
+  });
+
+  it('is found out for all of a page though Productr names 20 of them', async () => {
+    const refuses = (row: Row) => (row.brand ? { problem: 'pattern', column: 'brand' } : undefined);
+    const productr = productrWith({ refuses });
+    const page = Array.from({ length: 45 }, (_, at) => product(String(at), { manufacturer: { name: 'Acme' } }));
+    const { done } = await run(brickfoxWith(page), productr);
+    expect(done).toMatchObject({ refused: 0, valuesLeftOut: 45 });
+    expect(productr.imports.at(-1)!.every((row) => !row.brand)).toBe(true);
+  });
+
+  it('is reported once and sent no more when nothing can be left out', async () => {
+    const refuses = (row: Row) => (row.external_id === '1-1' ? { problem: 'axisMissing', column: null } : undefined);
+    const productr = productrWith({ refuses });
+    const { done } = await run(brickfoxWith([product('1'), product('2')]), productr);
+    expect(productr.imports).toHaveLength(1);
+    expect(done).toMatchObject({ created: 1, refused: 1 });
+  });
+
+  it('leaves a refused variant behind when another of the product is mended', async () => {
+    const refuses = (row: Row) => {
+      if (row.external_id === '1-1') return { problem: 'axisMissing', column: null };
+      return row.brand ? { problem: 'pattern', column: 'brand' } : undefined;
+    };
+    const productr = productrWith({ refuses });
+    const elements = [variation('1-1'), variation('1-2')];
+    const { done } = await run(brickfoxWith([product('1', { manufacturer: { name: 'Acme' }, variations: { elements } })]), productr);
+    expect(productr.imports[1]!.map((row) => row.external_id)).toEqual(['1-2']);
+    expect(done.refused).toBe(1);
+  });
+
+  it('is one product when a file is not read at all', async () => {
+    const productr = productrWith({ unreadable: (rows) => rows.some((row) => row.external_id === '2-1') });
+    const brickfox = brickfoxWith([product('1'), product('2'), product('3')]);
+    const { done, says } = await run(brickfox, productr);
+    expect(productr.imports.flat().map((row) => row.external_id)).toEqual(['1-1', '3-1']);
+    expect(says('did not read the rows')).toEqual({ product: '2', reason: 'tooManyColumns' });
+    expect(done.refused).toBe(1);
+    expect(brickfox.reads).toHaveLength(2);
+  });
+});
+
+describe('codes Productr could not be asked for', () => {
+  it('leave out the variant or the SKU, and never stop the page', async () => {
+    const productr = productrWith();
+    const elements = [variation(' '), variation('x'.repeat(201)), variation('ok', { itemNumber: 'S'.repeat(201) })];
+    const { done } = await run(brickfoxWith([product('1', { variations: { elements } }), { status: true }]), productr);
+    expect(productr.imports).toHaveLength(1);
+    expect(productr.imports[0]!.map(({ external_id: id, sku }) => [id, sku])).toEqual([['ok', undefined]]);
+    expect(done.withoutId).toBe(3);
+  });
+
+  it('are asked for in addresses that stay short', async () => {
+    const productr = productrWith();
+    const elements = Array.from({ length: 40 }, (_, at) => variation(String(at), { itemNumber: `${at}${'ü'.repeat(150)}` }));
+    await run(brickfoxWith([product('1', { variations: { elements } })]), productr);
+    expect(Math.max(...productr.addresses.map((address) => address.length))).toBeLessThan(5000);
+  });
+});
+
 describe('what is gone from brickfox', () => {
   it('switches a deleted product off, found by its whole code', async () => {
     const held = [
-      { id: 'p12', code: 'brickfox-12', variants: [] },
-      { id: 'p1', code: 'brickfox-1', variants: [] },
+      { id: 'p12', code: 'x-brickfox-1-product', variants: [] },
+      { id: 'p1', code: 'brickfox-1-product', variants: [] },
     ];
     const productr = productrWith({ held });
     const { done } = await run(brickfoxWith([{ externalId: '1', deleted: true }]), productr);
@@ -353,7 +496,7 @@ describe('what is gone from brickfox', () => {
     });
     const gone = product('1', { variations: { elements: [variation('1-1'), variation('1-2', { deleted: true })] } });
     const { done, says } = await run(brickfoxWith([gone, { externalId: '5', deleted: true }]), productr);
-    expect(says('not made by this app')).toEqual({ product: '5' });
+    expect(says('not found by its code')).toEqual({ product: '5' });
     expect(says('variant deleted')).toEqual({ variant: '1-2' });
     expect(done.deletedVariants).toBe(1);
     expect(productr.imports[0]).toHaveLength(1);
@@ -361,6 +504,16 @@ describe('what is gone from brickfox', () => {
 });
 
 describe("the project's own mapping", () => {
+  it('leaves out a product it wrote something else than text for', async () => {
+    const productr = productrWith();
+    const mapProduct: MapProduct = ({ rows }) => {
+      if (rows[0]!.external_id === '1-1') Object.assign(rows[0]!, { brand: null });
+    };
+    const { says } = await run(brickfoxWith([product('1'), product('2')]), productr, { mapProduct });
+    expect(productr.imports[0]!.map((row) => row.external_id)).toEqual(['2-1']);
+    expect(says('own mapping failed')).toEqual({ product: '1', reason: 'it wrote a cell that is no text' });
+  });
+
   it('changes the rows before they are sent', async () => {
     const productr = productrWith();
     await run(brickfoxWith([product('1')]), productr, {
@@ -372,7 +525,7 @@ describe("the project's own mapping", () => {
   });
 
   it('costs only the product it fails for, which is not switched off', async () => {
-    const productr = productrWith({ held: [{ id: 'p1', code: 'brickfox-1', variants: [] }] });
+    const productr = productrWith({ held: [{ id: 'p1', code: 'brickfox-1-product', variants: [] }] });
     const mapProduct: MapProduct = ({ product: record }) => {
       if ((record as { externalId: string }).externalId === '1') throw new Error('no family');
     };
@@ -384,6 +537,22 @@ describe("the project's own mapping", () => {
 });
 
 describe('a run', () => {
+  it('asks for a smaller page when brickfox takes too long for one', async () => {
+    const { client, reads } = brickfoxWith([product('1')]);
+    const asked: (string | undefined)[] = [];
+    const slow = {
+      get: async (list: string, query: Record<string, string> = {}) => {
+        asked.push(query.limit);
+        if (query.limit === '100') throw new BrickfoxTimeout('too long');
+        return client.get(list, query);
+      },
+    };
+    const productr = productrWith();
+    await run({ client: slow, reads }, productr);
+    expect(asked).toEqual(['100', '25', '25']);
+    expect(productr.imports).toHaveLength(1);
+  });
+
   const EVERY = '/api/saleschannel/products/sync?acknowledge=1&limit=100';
 
   it('waits for the categories and reads nothing of brickfox before', async () => {
@@ -418,15 +587,19 @@ describe('a run', () => {
   });
 
   it('names the variant of a refused row and the columns Productr does not know', async () => {
-    const productr = productrWith({ failures: [{ row: 3, problem: 'identifiersDisagree', column: 'sku' }], ignored: ['brand'] });
+    const productr = productrWith({
+      refuses: (row) => (row.external_id === '2-1' ? { problem: 'identifiersDisagree', column: 'sku' } : undefined),
+      ignored: ['brand'],
+    });
     const { done, says } = await run(brickfoxWith([product('1', { manufacturer: { name: 'Acme' } }), product('2')]), productr);
     expect(says('refused a variant')).toEqual({ variant: '2-1', problem: 'identifiersDisagree', column: 'sku' });
     expect(says('no place for')).toEqual({ columns: 'brand' });
     expect(done.refused).toBe(1);
+    expect(productr.imports).toHaveLength(1);
   });
 
   it('says which family or family variant is missing in Productr', async () => {
-    await expect(readFamily(productrWith().client, 'shoes')).rejects.toThrow('no family with the key shoes');
+    await expect(readFamily(productrWith().client, 'hats')).rejects.toThrow('no family with the key hats');
     await expect(readFamily(productrWith().client, 'default', 'bySize')).rejects.toThrow('no family variant with the key bySize');
   });
 
@@ -439,12 +612,17 @@ describe('a run', () => {
 
 describe('the file', () => {
   it('quotes what needs it and drops what would have the whole file refused', () => {
-    expect(csvOf([{ a: 'x,"y"\nz', b: `1\u0000\uD83D` }, { c: '=1' }])).toBe('a,b,c\n"x,""y""\nz",1  ,\n,,=1');
+    expect(csvOf([{ a: 'x,"y"\nz', b: `1\u0000\uD83D` }, { c: "'=1" }])).toBe(`a,b,c\n"x,""y""\nz",1  ,\n,,''=1`);
   });
 
   it('is split between products, never inside one', () => {
-    const big = Array.from({ length: 12_000 }, () => ({ a: '1' }));
-    expect(filesOf([big, big, [{ a: '2' }]]).map((rows) => rows.length)).toEqual([12_000, 12_001]);
+    const of = (rows: number, columns = 1) => ({
+      rows: Array.from({ length: rows }, () => Object.fromEntries(Array.from({ length: columns }, (_, at) => [`${rows}-${at}`, '1']))),
+    });
+    const sizes = (...products: { rows: Row[] }[]) => filesOf(products).map((file) => file.length);
+    expect(sizes(of(3000), of(3000), of(1))).toEqual([1, 2]);
+    expect(sizes(of(1, 300), of(2, 300))).toEqual([1, 1]);
+    expect(sizes({ rows: [{ a: 'ü'.repeat(2_000_000) }] }, { rows: [{ a: 'x'.repeat(2_000_000) }] })).toEqual([1, 1]);
   });
 
   it('knows a right check digit', () => {

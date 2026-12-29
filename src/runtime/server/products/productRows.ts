@@ -22,6 +22,9 @@ export interface RowsContext {
   categories: ReadonlySet<string>;
 }
 
+/** What a product's own values may take up in the rows of all its variants. */
+const REPEATED_CHARS = 2_000_000;
+
 /** The check digit of a GTIN: Productr refuses the whole row of a variant with a wrong one. */
 export function isGtin(code: string): boolean {
   if (!/^(?:\d{8}|\d{12,14})$/.test(code)) return false;
@@ -49,7 +52,7 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
   // One that is not active is made once it is, and one whose product was not found would start a second product.
   const canAdd = held === undefined || held.product !== undefined;
   const variants = product.variants.filter((variant) => !variant.deleted && (isHeld(variant) || (variant.active && canAdd)));
-  // The values of the product stand in the first row alone, and that one has to be written.
+  // A product's own values are taken from a row of a variant it has; those of one just being added are not.
   variants.sort((one, other) => Number(isHeld(other)) - Number(isHeld(one)));
   const { familyVariant } = family;
   const hasAxes = familyVariant?.axes.every((axis) => variants.every(({ values }) => values.has(sameKey(axis))));
@@ -64,6 +67,13 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
   const known = product.categories.filter((key) => categories.has(key));
   const enabled = product.active && product.variants.some(({ active, deleted }) => active && !deleted);
 
+  const ofTheProduct: ProductRow = {};
+  for (const [key, attribute] of family.attributes) {
+    if (!differs || !attribute.ofVariant) Object.assign(ofTheProduct, cells(attribute, ofProduct(key, product, variants)));
+  }
+  // Every row carries them, so that one refused does not leave the product without a name; long ones stand once.
+  const isLong = variants.length * Object.values(ofTheProduct).join('').length > REPEATED_CHARS;
+
   const rows = variants.map((variant, at) => {
     const row: ProductRow = { external_id: variant.externalId };
     if (!held?.linked.has(variant.externalId)) {
@@ -77,9 +87,9 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
     }
     row.enabled = String(enabled);
     if (known.length > 0) row.categories = known.join('|');
+    if (at === 0 || !isLong) Object.assign(row, ofTheProduct);
     for (const [key, attribute] of family.attributes) {
       if (differs && attribute.ofVariant) Object.assign(row, cells(attribute, variant.values.get(key) ?? product.values.get(key)));
-      else if (at === 0) Object.assign(row, cells(attribute, ofProduct(key, product, variants)));
     }
     return row;
   });

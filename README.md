@@ -55,7 +55,7 @@ There is no service, database or admin of its own.
 
 ### Products
 
-- **New products go into the one family of the settings**, with the code `brickfox-` and brickfox's id. A product with
+- **New products go into the one family of the settings**, with the code `brickfox-<brickfox's id>-product`. A product with
   several variants needs the family variant of the settings, and each variant a value for its axes.
 - **A value goes to the attribute of the same key.** Case, spaces, `-` and `_` do not count, so `short_description` is
   `shortDescription` and `Größe` is `groesse`. What has no attribute in the family is left out, and the run's log names
@@ -63,18 +63,27 @@ There is no service, database or admin of its own.
   `shortDescription`, `seoTitle`, `seoDescription`, `seoKeywords`, `brand` (the manufacturer where there is no brand
   name), `manufacturer`, `manufacturerItemNumber`, `isbn`, `customsTariffNumber`, `width`, `height`, `length`,
   `weight`, `packageWidth`, `packageHeight`, `packageLength` and `packageWeight`.
-- A value that does not fit its attribute (a text for a number, an EAN with a wrong check digit) is left out and reported;
-  the rest of the product is taken.
+- A value that does not fit its attribute (a text for a number, an EAN with a wrong check digit) is left out and reported,
+  and so is one Productr refuses (a rule of the attribute, an EAN another variant has); the rest of the product is taken.
+- **The value of an axis is set once.** A colour changed in brickfox after the variant was made is reported: change it in
+  Productr.
+- A product first made with one variant that has no value for the axes stays a product without variants: Productr takes no
+  second one for it, and the refusal is reported. Delete it in Productr to have it made again.
 - An attribute the product itself carries takes a value of its variants only where they all agree.
-- **A SKU Productr already holds is taken over**: the variant is linked to brickfox and keeps its product, code and family.
+- **A SKU Productr already holds is taken over**: the variant is linked to brickfox and keeps its product, code and family; what its
+  family has no attribute for is left out.
 - A changed SKU is corrected in Productr, and the EAN with it. An EAN changed alone is not, nor is a SKU that another
-  variant in Productr holds.
+  variant in Productr holds. Past the first 20 variants of a product a changed SKU is only reported.
 - A variant that is not active in brickfox is not made; a product none of whose variants is active is switched off.
+- **Whether a product is on or off follows brickfox**: one a person switched off in Productr is on again with its next change
+  in brickfox, or on Sunday.
+- A variant deleted and made anew in brickfox with the same SKU is refused and reported while Productr's is linked to the
+  old one: remove that link or variant in Productr.
 - A product deleted in brickfox is switched off, never deleted. One that was taken over by its SKU, and a deleted variant,
   are only reported: change them in Productr yourself.
 - A value emptied in brickfox stays in Productr.
-- A variant Productr refuses is reported with the reason and comes again when it changes in brickfox, on Sunday at the
-  latest. A run names the first 50 problems and counts them all.
+- A variant Productr refuses is reported with the reason and comes again when it changes in brickfox, on Sunday. The
+  full read of Sunday is started once, at 03:03 UTC; a run still going on then takes its place. A run names the first 50 problems and counts them all.
 - Images are not brought yet.
 
 #### A mapping of your own

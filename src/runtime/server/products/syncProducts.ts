@@ -1,7 +1,8 @@
-import { type BrickfoxProduct, type BrickfoxVariant, productOf } from './brickfoxProduct';
+import { type BrickfoxProduct, productOf } from './brickfoxProduct';
 import { sameKey } from './familyModel';
-import { filesOf, importRows } from './importFile';
-import { type HeldProduct, isGtin, type ProductRow, type RowsContext, rowsOf } from './productRows';
+import { heldProducts } from './heldProducts';
+import { importProducts, type PreparedProduct } from './importProducts';
+import { type HeldProduct, type ProductRow, type RowsContext, rowsOf } from './productRows';
 import type { BrickfoxClient } from '../brickfox/client';
 import type { ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
@@ -9,7 +10,6 @@ import { changesOf } from '../brickfox/changes';
 import { ROOT_KEY } from '../categories/categoryKey';
 import { TREE_NAME, treeLabel } from '../categories/treeName';
 import { nameSome } from '../nameSome';
-import { ProductrRefusal } from '../productr/productrRefusal';
 
 /** One import holds a page, and a page is acknowledged once its import is through. */
 const PRODUCTS_PER_PAGE = 100;
@@ -45,12 +45,12 @@ export async function syncProducts(
   const done = {
     created: 0,
     changed: 0,
-    unchanged: 0,
     refused: 0,
     switchedOff: 0,
     deletedVariants: 0,
     unknownCategories: 0,
     valuesLeftOut: 0,
+    withoutId: 0,
   };
   const report = nameSome(log);
   const opened = await openCategories(productr);
@@ -64,75 +64,23 @@ export async function syncProducts(
   const ignoredColumns = new Set<string>();
   let isFirst = root.label.en === TREE_NAME.productsMissing;
 
-  async function attempt(product: BrickfoxProduct, write: () => Promise<unknown>): Promise<boolean> {
-    try {
-      await write();
-      return true;
-    } catch (error) {
-      if (!(error instanceof ProductrRefusal)) throw error;
-      done.refused += 1;
-      report('Productr refused a change of a product', { product: product.externalId, reason: error.reason });
-      return false;
-    }
+  /** The attributes of the family a product is in, asked for only when Productr says it is not the one of the settings. */
+  const familyKeys = new Map<string, Promise<ReadonlySet<string> | undefined>>();
+  function attributesOfFamily(name: string, find: () => Promise<string | undefined>) {
+    const read = async () => {
+      const id = await find();
+      return id === undefined ? undefined : new Set((await productr.family(id)).attributes.map(({ key }) => sameKey(key)));
+    };
+    const keys = familyKeys.get(name) ?? read();
+    familyKeys.set(name, keys);
+    return keys;
   }
 
-  /** Productr's product of one it holds in part. */
-  async function findHeld({ code }: BrickfoxProduct, sku: string | undefined) {
-    const bySku = sku === undefined ? undefined : await productr.productBySku(sku);
-    if (bySku) return bySku;
-    const own = await productr.productByCode(code);
-    return own && { id: own.id, variants: await productr.variantsOf(own.id) };
-  }
-
-  /** Switches off a product that is gone from brickfox: a connector may not delete it. */
-  async function switchOff(product: BrickfoxProduct) {
-    const found = await productr.productByCode(product.code);
-    if (!found) {
-      report('A product gone from brickfox was not made by this app: if Productr has it, switch it off there', {
-        product: product.externalId,
-      });
-    } else if (found.enabled && (await attempt(product, () => productr.setEnabled(found.id, false)))) done.switchedOff += 1;
-  }
-
-  /** Brings the SKU and EAN of linked variants up to date, which an import only finds by and never changes. */
-  async function correct(
+  async function preparedOf(
+    record: unknown,
     product: BrickfoxProduct,
-    changed: BrickfoxVariant[],
-    linked: Map<string, string>,
-    found: Awaited<ReturnType<typeof findHeld>>
-  ) {
-    for (const { externalId, sku, ean } of changed) {
-      const current = found?.variants.find(({ id }) => id === linked.get(externalId));
-      if (!current) {
-        report('The SKU of a variant changed in brickfox and its product was not found in Productr: correct it there', {
-          variant: externalId,
-        });
-        continue;
-      }
-      const gtin = isGtin(ean) && ean !== current.gtin ? ean : undefined;
-      await attempt(product, () => productr.correctVariant(current.id, { sku, ...(gtin && { gtin }), revision: current.revision }));
-    }
-  }
-
-  async function heldOf(product: BrickfoxProduct, linked: Map<string, string>, skus: Set<string>): Promise<HeldProduct | undefined> {
-    const variants = product.variants.filter(({ deleted }) => !deleted);
-    const isLinked = ({ externalId }: BrickfoxVariant) => linked.has(externalId);
-    const bySku = variants.filter((variant) => !isLinked(variant) && skus.has(variant.sku));
-    const known = [...variants.filter(isLinked), ...bySku];
-    if (known.length === 0) return undefined;
-    const held: HeldProduct = { linked: new Set(linked.keys()), bySku: new Set(bySku.map(({ externalId }) => externalId)) };
-    const isChanged = (variant: BrickfoxVariant) =>
-      isLinked(variant) && variant.sku !== '' && !variant.sku.includes(',') && !skus.has(variant.sku);
-    const changed = variants.filter(isChanged);
-    const added = variants.some((variant) => variant.active && !known.includes(variant));
-    if (changed.length === 0 && !added) return held;
-    const found = await findHeld(product, known.find(({ sku }) => skus.has(sku))?.sku);
-    await correct(product, changed, linked, found);
-    if (added && !found) report('A new variant was left out: its product was not found in Productr', { product: product.externalId });
-    return found ? { ...held, product: { product_id: found.id } } : held;
-  }
-
-  async function rowsFor(record: unknown, product: BrickfoxProduct, held: HeldProduct | undefined): Promise<ProductRow[]> {
+    held: HeldProduct | undefined
+  ): Promise<PreparedProduct | undefined> {
     const { rows, unfit, unknownCategories } = rowsOf(product, context, held);
     for (const name of product.named) if (!family.attributes.has(sameKey(name))) withoutAttribute.add(name);
     done.unknownCategories += unknownCategories;
@@ -141,52 +89,64 @@ export async function syncProducts(
       report('Values that do not fit their attribute were left out', { product: product.externalId, attributes: unfit.join(', ') });
     try {
       await mapProduct?.({ product: record, rows });
+      if (rows.some((row) => Object.values(row).some((cell) => typeof cell !== 'string')))
+        throw new TypeError('it wrote a cell that is no text');
     } catch (error) {
       done.refused += 1;
       report("The project's own mapping failed for a product, which is left out", {
         product: product.externalId,
         reason: error instanceof Error ? error.message : 'unknown',
       });
-      return [];
+      return undefined;
     }
-    return rows;
+    return rows.length > 0 ? { externalId: product.externalId, rows } : undefined;
   }
 
   async function takePage(records: unknown[]) {
     const read = records.flatMap((record) => {
       const product = productOf(record);
+      if (!product) done.withoutId += 1;
       return product ? [{ record, product }] : [];
     });
-    const variants = read.flatMap(({ product }) => product.variants);
-    const linked = await productr.linkedVariants([...new Set(variants.map(({ externalId }) => externalId))]);
-    const skus = await productr.heldSkus([...new Set(variants.map(({ sku }) => sku).filter(Boolean))]);
-    const products: ProductRow[][] = [];
+    const known = await heldProducts(
+      productr,
+      read.map(({ product }) => product),
+      report
+    );
+    const byId = new Map(read.map(({ product }) => [product.externalId, product]));
+    const prepared: PreparedProduct[] = [];
     for (const { record, product } of read) {
-      for (const { externalId, deleted } of product.variants) {
-        if (!deleted || !linked.has(externalId)) continue;
+      done.withoutId += product.unnamedVariants;
+      for (const variant of product.variants) {
+        if (!variant.deleted || !known.isLinked(variant)) continue;
         done.deletedVariants += 1;
-        report('A variant deleted in brickfox is still in Productr: remove it there', { variant: externalId });
+        report('A variant deleted in brickfox is still in Productr: remove it there', { variant: variant.externalId });
       }
-      const isGone = product.deleted || (product.variants.length > 0 && product.variants.every(({ deleted }) => deleted));
-      if (isGone) {
-        await switchOff(product);
+      if (product.deleted || (product.variants.length > 0 && product.variants.every(({ deleted }) => deleted))) {
+        if (await known.switchOff(product)) done.switchedOff += 1;
         continue;
       }
       if (product.variants.length === 0) report('A product came without variants and was left out', { product: product.externalId });
-      const rows = await rowsFor(record, product, await heldOf(product, linked, skus));
-      if (rows.length > 0) products.push(rows);
+      const ready = await preparedOf(record, product, await known.held(product));
+      if (ready) prepared.push(ready);
     }
-    for (const rows of filesOf(products)) {
-      const { run, ignored } = await importRows(productr, rows, { signal, pollMs });
-      for (const column of ignored) ignoredColumns.add(column);
-      done.created += run.created;
-      done.changed += run.changed;
-      done.unchanged += run.unchanged;
-      done.refused += run.failed;
-      for (const { row, problem, column } of run.failures) {
-        report('Productr refused a variant', { variant: rows[row - 2]?.external_id ?? '', problem, ...(column && { column }) });
-      }
-    }
+    const imported = await importProducts(productr, prepared, {
+      report,
+      signal,
+      pollMs,
+      async attributesOf({ externalId, rows }) {
+        const key = rows.find((row) => row.family)?.family;
+        if (key) return attributesOfFamily(`key ${key}`, () => productr.familyId(key));
+        const id = await known.idOf(byId.get(externalId)!);
+        const familyId = id && (await productr.familyIdOf(id));
+        return familyId ? attributesOfFamily(`id ${familyId}`, async () => familyId) : undefined;
+      },
+    });
+    for (const column of imported.ignored) ignoredColumns.add(column);
+    done.created += imported.created;
+    done.changed += imported.changed;
+    done.refused += imported.refused + known.refused();
+    done.valuesLeftOut += imported.valuesLeftOut;
   }
 
   /** From here on brickfox knows where the first import stands, so a run that breaks off is gone on with. */
@@ -203,6 +163,7 @@ export async function syncProducts(
     isAcknowledged = true;
   }
   await markStarted();
+  if (done.withoutId > 0) log.warn('Products or variants without an id Productr takes were left out', { count: done.withoutId });
   if (withoutAttribute.size > 0) {
     log.warn('The family has no attribute with the key of these attributes and options of brickfox', {
       count: withoutAttribute.size,

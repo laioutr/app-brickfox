@@ -1,3 +1,5 @@
+import { BrickfoxError } from './brickfoxError';
+import { BrickfoxTimeout } from './brickfoxTimeout';
 import type { RefusedAccess } from './refusedAccess';
 
 /** brickfox's connect service. One access belongs to one sales channel there. */
@@ -9,11 +11,6 @@ const TIMEOUT_MS = 60_000;
 export interface BrickfoxAccess {
   email: string;
   password: string;
-}
-
-/** What went wrong, in words the merchant can act on or pass on to brickfox. */
-export class BrickfoxError extends Error {
-  override name = 'BrickfoxError';
 }
 
 export interface BrickfoxClient {
@@ -48,6 +45,7 @@ function refusalOf({ status, body }: Answer): BrickfoxError {
       'brickfox holds back the order status until carriers or invoice numbers are mapped. Ask brickfox support to switch that off for this channel.'
     );
   }
+  if (status === 502 || status === 504) return new BrickfoxTimeout(`brickfox is not available right now (${status}). Try again later.`);
   if (status === 429 || status >= 500) return new BrickfoxError(`brickfox is not available right now (${status}). Try again later.`);
   return new BrickfoxError(`brickfox gave an unexpected answer (${status}).`);
 }
@@ -71,6 +69,7 @@ export function createBrickfoxClient(
       return { status: response.status, body: objectOf(await response.text()) };
     } catch {
       signal?.throwIfAborted();
+      if (timeout.aborted) throw new BrickfoxTimeout('brickfox did not answer. Try again later.');
       throw new BrickfoxError('brickfox did not answer. Try again later.');
     }
   }

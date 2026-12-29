@@ -4,16 +4,19 @@ import type { ProductRow } from './productRows';
 import { ProductrError } from '../productr/productrError';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
-/** Well below the 10 MB and 50,000 rows a file may have. */
-const FILE_CHARS = 4_000_000;
-const FILE_ROWS = 20_000;
+/** A file may have 10 MB, 50,000 rows and 400 columns. The commas of empty cells are not counted, so this stays well below. */
+const FILE_BYTES = 5_000_000;
+const FILE_ROWS = 5000;
+const FILE_COLUMNS = 380;
+/** Where Productr takes an apostrophe away, for it writes one there itself to keep a formula from starting. */
+const GUARDED = /^'(?='*[\t\r\n=+\-@\uFF1D\uFF0B\uFF0D\uFF20])|(?<=[;\t\r\n])'(?='*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/g;
 const POLL_MS = 2000;
 /** Far longer than such a file takes. The products are not acknowledged then, so the next run brings them again. */
 const WAIT_MS = 15 * 60_000;
 
 function cellOf(text = ''): string {
   // One control character or half of an emoji has Productr refuse the whole file.
-  const clean = text.replace(/[^\P{Cc}\n\r\t]|\p{Cs}/gu, ' ');
+  const clean = text.replace(/[^\P{Cc}\n\r\t]|\p{Cs}/gu, ' ').replace(GUARDED, "''");
   return /[",\n\r]/.test(clean) ? `"${clean.replaceAll('"', '""')}"` : clean;
 }
 
@@ -22,22 +25,24 @@ export function csvOf(rows: readonly ProductRow[]): string {
   return [header.map(cellOf), ...rows.map((row) => header.map((column) => cellOf(row[column])))].map((line) => line.join(',')).join('\n');
 }
 
-const charsOf = (rows: readonly ProductRow[]) =>
-  rows.reduce((sum, row) => sum + Object.values(row).reduce((all, cell) => all + cell.length + 3, 0), 0);
-
-/** The products' rows in files Productr takes; a product is never split over two. */
-export function filesOf(products: readonly ProductRow[][]): ProductRow[][] {
-  const files: ProductRow[][] = [];
-  let chars = 0;
-  for (const rows of products) {
-    const size = charsOf(rows);
+/** Products in files Productr takes; one is never split over two. */
+export function filesOf<P extends { rows: ProductRow[] }>(products: readonly P[]): P[][] {
+  const files: P[][] = [];
+  let bytes = 0;
+  let count = 0;
+  let columns = new Set<string>();
+  for (const product of products) {
+    const size = Buffer.byteLength(csvOf(product.rows));
+    const named = product.rows.flatMap((row) => Object.keys(row));
+    const together = new Set([...columns, ...named]);
+    const fits = bytes + size <= FILE_BYTES && count + product.rows.length <= FILE_ROWS && together.size <= FILE_COLUMNS;
     const file = files.at(-1);
-    if (!file || chars + size > FILE_CHARS || file.length + rows.length > FILE_ROWS) {
-      files.push([...rows]);
-      chars = size;
+    if (file && fits) {
+      file.push(product);
+      [bytes, count, columns] = [bytes + size, count + product.rows.length, together];
     } else {
-      file.push(...rows);
-      chars += size;
+      files.push([product]);
+      [bytes, count, columns] = [size, product.rows.length, new Set(named)];
     }
   }
   return files;

@@ -4,15 +4,17 @@ import { plainText } from '../brickfox/values';
 
 /** What a cell of an import holds at most. */
 const CELL_CHARS = 65_536;
+/** What an attribute of plain text holds at most. */
+const TEXT_CHARS = 10_000;
 /** Column names of an import that are no attribute's. */
 const PLAIN_COLUMNS = new Set(
   'variant_id sku gtin external_id product_id product_code family family_variant enabled categories slug'.split(' ')
 );
 /** The units a measure may be sent in where the attribute has another of the same line; Productr converts it. */
 const UNITS = [
-  ['mm', 'cm', 'm'],
-  ['g', 'kg'],
-  ['ml', 'l'],
+  ['mm', 'cm', 'dm', 'm'],
+  ['mg', 'g', 'kg', 't'],
+  ['ml', 'cl', 'l'],
 ];
 const YES = ['true', 'yes', 'ja', '1'];
 const NO = ['false', 'no', 'nein', '0'];
@@ -25,17 +27,23 @@ function measure(text: string, unit: string | null | undefined): string | undefi
   return [number.replace(',', '.'), given].filter(Boolean).join(' ');
 }
 
+/** A day of the calendar: `2026-02-31` is none. */
+function dateOf(text: string): string | undefined {
+  const day = /^\d{4}-\d{2}-\d{2}(?!\d)/.exec(text)?.[0] ?? '';
+  const date = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day) && !day.startsWith('0000') ? day : undefined;
+}
+
 /** One value as an import reads it for the attribute's type; undefined where it is none. */
 function written(text: string, { type, unit }: Attribute): string | undefined {
   switch (type) {
     case 'text':
     case 'select':
-      return plainText(text, CELL_CHARS) || undefined;
+      return plainText(text, TEXT_CHARS) || undefined;
     case 'identifier':
       return plainText(text, 200) || undefined;
-    case 'richText': {
-      return text.length <= CELL_CHARS ? text : undefined;
-    }
+    case 'richText':
+      return text;
     case 'number':
       return /^-?\d+(?:[.,]\d+)?$/.test(text) ? text.replace(',', '.') : undefined;
     case 'integer':
@@ -46,14 +54,14 @@ function written(text: string, { type, unit }: Attribute): string | undefined {
       if (YES.includes(text.toLowerCase())) return 'true';
       return NO.includes(text.toLowerCase()) ? 'false' : undefined;
     case 'date':
-      return /^\d{4}-\d{2}-\d{2}(?!\d)/.exec(text)?.[0];
+      return dateOf(text);
     default:
       return undefined;
   }
 }
 
-/** Several values of one language as one cell. */
-function cellOf(texts: string[], attribute: Attribute): string | undefined {
+/** Several values of one language as one text. */
+function joined(texts: string[], attribute: Attribute): string | undefined {
   const parts = texts.map((text) => written(text, attribute));
   if (parts.includes(undefined)) return undefined;
   const values = [...new Set(parts as string[])];
@@ -61,8 +69,13 @@ function cellOf(texts: string[], attribute: Attribute): string | undefined {
     if (values.some((value) => /^\[/.test(value) || (attribute.multiple && value.includes('|')))) return undefined;
     return attribute.multiple || values.length === 1 ? values.join('|') : undefined;
   }
-  const cell = values.join(', ');
-  return values.length === 1 || (attribute.type === 'text' && cell.length <= CELL_CHARS) ? cell : undefined;
+  const text = values.join(', ');
+  return values.length === 1 || (attribute.type === 'text' && text.length <= TEXT_CHARS) ? text : undefined;
+}
+
+function cellOf(texts: string[], attribute: Attribute): string | undefined {
+  const cell = joined(texts, attribute);
+  return cell !== undefined && cell.length <= CELL_CHARS ? cell : undefined;
 }
 
 /**

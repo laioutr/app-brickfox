@@ -89,9 +89,12 @@ export interface ProductrClient {
   /** Those of the SKUs that a variant holds. */
   heldSkus(skus: readonly string[]): Promise<Set<string>>;
   productByCode(code: string): Promise<FoundProduct | undefined>;
-  /** The product a variant with this SKU belongs to, with its variants. */
-  productBySku(sku: string): Promise<{ id: string; variants: HeldVariant[] } | undefined>;
-  variantsOf(productId: string): Promise<HeldVariant[]>;
+  /** The variant with this SKU and its product. */
+  productBySku(sku: string): Promise<{ productId: string; variantId: string } | undefined>;
+  /** The family a product is in. */
+  familyIdOf(productId: string): Promise<string | undefined>;
+  /** A product's first variants with what a change of one names: Productr hands out no more than 20 of them. */
+  firstVariantsOf(productId: string): Promise<HeldVariant[]>;
   correctVariant(id: string, codes: { sku?: string; gtin?: string; revision: number }): Promise<unknown>;
   setEnabled(productId: string, enabled: boolean): Promise<unknown>;
   uploadImport(csv: string): Promise<{ id: string; total: number; columns: ImportColumn[] }>;
@@ -110,18 +113,36 @@ const BUSY_WAITS = 6;
 export const TREE_BYTES = 160_000;
 
 const LINKS_PER_READ = 100;
-/** They go into an address, which has to stay short. */
 const SKUS_PER_READ = 50;
 /** Families are read a page at a time; no project has as many. */
 const FAMILY_PAGES = 50;
 
-/** The search finds a part of a code too, so `brickfox-1` also brings `brickfox-1234`. */
-const CODE_PAGES = 20;
+const SEARCH_CHARS = 100;
+/** Productr's search finds a part of a code or SKU too: pages read for the exact one. */
+const SEARCH_PAGES = 4;
 /** Products whose variants are read to find the one with a SKU. */
-const SKU_PRODUCTS = 5;
+const SKU_PRODUCTS = 20;
+/** SKUs go into an address, which has to stay short. */
+const ADDRESS_CHARS = 4000;
 
 const inParts = <T>(items: readonly T[], size: number) =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, part) => items.slice(part * size, (part + 1) * size));
+
+/** SKUs in lists of at most `ADDRESS_CHARS` as an address writes them. */
+function addressParts(skus: readonly string[]): string[][] {
+  const parts: string[][] = [];
+  let chars = Infinity;
+  for (const sku of skus) {
+    const size = encodeURIComponent(sku).length + 3;
+    if (chars + size > ADDRESS_CHARS || parts.at(-1)!.length >= SKUS_PER_READ) {
+      parts.push([]);
+      chars = 0;
+    }
+    parts.at(-1)!.push(sku);
+    chars += size;
+  }
+  return parts;
+}
 
 const unreadable = () => new ProductrError('Productr gave an answer that cannot be read.');
 
@@ -167,6 +188,9 @@ export function createProductrClient(
       read = {};
     }
     if (status === 400 && typeof read.field === 'string') throw new ProductrRefusal(read.field);
+    // An upload names its problems as the pages do.
+    const [first] = Array.isArray(read.problems) ? (read.problems as { path?: unknown; problem?: unknown }[]) : [];
+    if (status === 400 && first) throw new ProductrRefusal([first.path, first.problem].filter(Boolean).join(': '));
     if (status !== 200 && status !== 201) throw new ProductrError(`Productr gave an unexpected answer (${status}).`);
     return read;
   }
@@ -183,10 +207,10 @@ export function createProductrClient(
     return { products: products as FoundProduct[], next: typeof next === 'string' ? next : undefined };
   }
 
-  async function variantsOf(productId: string) {
-    const { items } = Object((await ask('GET', `products/${productId}`)).variants) as { items?: unknown };
-    if (!Array.isArray(items)) throw unreadable();
-    return items as HeldVariant[];
+  async function heldVariant(productId: string, sku: string) {
+    const { variants } = await ask('GET', `products/${productId}/variants?${new URLSearchParams({ search: sku })}`);
+    if (!Array.isArray(variants)) throw unreadable();
+    return (variants as { id: string; sku: string | null }[]).find((variant) => variant.sku === sku);
   }
 
   return {
@@ -243,10 +267,7 @@ export function createProductrClient(
     async heldSkus(skus) {
       const held = new Set<string>();
       // The SKUs go as one list with commas between them, so one that holds a comma cannot be asked for.
-      for (const part of inParts(
-        skus.filter((sku) => !sku.includes(',')),
-        SKUS_PER_READ
-      )) {
+      for (const part of addressParts(skus.filter((sku) => !sku.includes(',')))) {
         const { items } = await ask('GET', `stock?${new URLSearchParams({ skus: part.join(',') })}`);
         if (!Array.isArray(items)) throw unreadable();
         for (const { sku, known } of items as { sku: string; known: boolean }[]) if (known) held.add(sku);
@@ -255,7 +276,7 @@ export function createProductrClient(
     },
     async productByCode(code) {
       let after: string | undefined;
-      for (let page = 0; page < CODE_PAGES; page += 1) {
+      for (let page = 0; page < SEARCH_PAGES; page += 1) {
         const { products, next } = await searched(code, after);
         const found = products.find(({ modelCode }) => modelCode === code);
         if (found || !next) return found;
@@ -264,14 +285,24 @@ export function createProductrClient(
       return undefined;
     },
     async productBySku(sku) {
+      // The search takes no more, and would be refused.
+      if (sku.length > SEARCH_CHARS) return undefined;
       const { products } = await searched(sku);
       for (const { id } of products.slice(0, SKU_PRODUCTS)) {
-        const variants = await variantsOf(id);
-        if (variants.some((variant) => variant.sku === sku)) return { id, variants };
+        const variant = await heldVariant(id, sku);
+        if (variant) return { productId: id, variantId: variant.id };
       }
       return undefined;
     },
-    variantsOf,
+    async firstVariantsOf(productId) {
+      const { items } = Object((await ask('GET', `products/${productId}`)).variants) as { items?: unknown };
+      if (!Array.isArray(items)) throw unreadable();
+      return items as HeldVariant[];
+    },
+    async familyIdOf(productId) {
+      const { family } = Object((await ask('GET', `products/${productId}`)).product) as { family?: { id: string } | null };
+      return family?.id;
+    },
     correctVariant: (id, codes) => ask('PUT', `variants/${id}`, codes),
     setEnabled: (productId, enabled) => ask('PUT', `products/${productId}/enabled`, { enabled }),
     async uploadImport(csv) {

@@ -1,0 +1,90 @@
+import { type HeldProduct, isGtin } from './productRows';
+import type { ProductrClient } from '../productr/client';
+import type { BrickfoxProduct, BrickfoxVariant } from './brickfoxProduct';
+import { ProductrRefusal } from '../productr/productrRefusal';
+
+export type Report = (message: string, fields: Record<string, string>) => void;
+
+/** What Productr holds of the products of one page, and the changes an import cannot make. */
+export async function heldProducts(productr: ProductrClient, products: readonly BrickfoxProduct[], report: Report) {
+  const variants = products.flatMap((product) => product.variants);
+  const linked = await productr.linkedVariants([...new Set(variants.map(({ externalId }) => externalId))]);
+  const skus = await productr.heldSkus([...new Set(variants.map(({ sku }) => sku).filter(Boolean))]);
+  const isLinked = ({ externalId }: BrickfoxVariant) => linked.has(externalId);
+  let refused = 0;
+
+  async function attempt(product: BrickfoxProduct, write: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await write();
+      return true;
+    } catch (error) {
+      if (!(error instanceof ProductrRefusal)) throw error;
+      refused += 1;
+      report('Productr refused a change of a product', { product: product.externalId, reason: error.reason });
+      return false;
+    }
+  }
+
+  /** Productr's id of a product it holds in part: made by the app, or taken over and found by a variant it is known to have. */
+  async function idOf(product: BrickfoxProduct): Promise<string | undefined> {
+    const own = await productr.productByCode(product.code);
+    if (own) return own.id;
+    const known = product.variants.find(({ sku, deleted }) => !deleted && skus.has(sku));
+    if (!known) return undefined;
+    const found = await productr.productBySku(known.sku);
+    const link = linked.get(known.externalId);
+    // Another product's variant may hold the SKU this one was given in brickfox.
+    return found && (link === undefined || link === found.variantId) ? found.productId : undefined;
+  }
+
+  /** Brings the SKU and EAN of linked variants up to date, which an import only finds by and never changes. */
+  async function correct(product: BrickfoxProduct, changed: BrickfoxVariant[], id: string | undefined) {
+    if (changed.length === 0) return;
+    const held = id === undefined ? [] : await productr.firstVariantsOf(id);
+    for (const { externalId, sku, ean } of changed) {
+      const current = held.find((variant) => variant.id === linked.get(externalId));
+      if (!current) {
+        report('The SKU of a variant changed in brickfox and could not be changed in Productr: correct it there', { variant: externalId });
+        continue;
+      }
+      const gtin = isGtin(ean) && ean !== current.gtin ? ean : undefined;
+      await attempt(product, () => productr.correctVariant(current.id, { sku, ...(gtin && { gtin }), revision: current.revision }));
+    }
+  }
+
+  return {
+    isLinked,
+    idOf,
+    refused: () => refused,
+    /** What rows need to know of a product, its codes brought up to date; undefined for one that is new. */
+    async held(product: BrickfoxProduct): Promise<HeldProduct | undefined> {
+      const here = product.variants.filter(({ deleted }) => !deleted);
+      const bySku = here.filter((variant) => !isLinked(variant) && skus.has(variant.sku));
+      const known = new Set([...here.filter(isLinked), ...bySku]);
+      if (known.size === 0) return undefined;
+      const held: HeldProduct = {
+        linked: new Set(here.filter(isLinked).map(({ externalId }) => externalId)),
+        bySku: new Set(bySku.map(({ externalId }) => externalId)),
+      };
+      const changed = here.filter(
+        (variant) => isLinked(variant) && variant.sku !== '' && !variant.sku.includes(',') && !skus.has(variant.sku)
+      );
+      const added = here.some((variant) => variant.active && !known.has(variant));
+      if (changed.length === 0 && !added) return held;
+      const id = await idOf(product);
+      await correct(product, changed, id);
+      if (id !== undefined) return { ...held, product: { product_id: id } };
+      if (added) report('A new variant was left out: its product was not found in Productr', { product: product.externalId });
+      return held;
+    },
+    /** Switches off a product that is gone from brickfox: a connector may not delete it. */
+    async switchOff(product: BrickfoxProduct): Promise<boolean> {
+      const found = await productr.productByCode(product.code);
+      if (found) return found.enabled && attempt(product, () => productr.setEnabled(found.id, false));
+      report('A product gone from brickfox was not found by its code: if Productr has it, switch it off there', {
+        product: product.externalId,
+      });
+      return false;
+    },
+  };
+}
