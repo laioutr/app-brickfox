@@ -69,7 +69,10 @@ export async function syncProducts(
   function attributesOfFamily(name: string, find: () => Promise<string | undefined>) {
     const read = async () => {
       const id = await find();
-      return id === undefined ? undefined : new Set((await productr.family(id)).attributes.map(({ key }) => sameKey(key)));
+      if (id === undefined) return undefined;
+      const { attributes, attributesMore } = await productr.family(id);
+      // Cut, it does not tell what the family lacks; Productr then names it a column at a time.
+      return attributesMore ? undefined : new Set(attributes.map(({ key }) => sameKey(key)));
     };
     const keys = familyKeys.get(name) ?? read();
     familyKeys.set(name, keys);

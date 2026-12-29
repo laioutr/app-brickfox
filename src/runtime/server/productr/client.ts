@@ -42,6 +42,8 @@ export interface Attribute {
 
 export interface FamilyDetail {
   attributes: Attribute[];
+  /** Whether Productr cut the attributes, as it cuts every long answer. */
+  attributesMore?: boolean;
   variants: { key: string; levels: { axes: string[]; attributes: string[] }[] }[];
 }
 
@@ -251,9 +253,7 @@ export function createProductrClient(
     async family(id) {
       const { attributes, attributesMore, variants } = await ask('GET', `families/${id}`);
       if (!Array.isArray(attributes) || !Array.isArray(variants)) throw unreadable();
-      if (attributesMore === true)
-        throw new ProductrError('The family of the settings has more attributes than Productr hands out at once.');
-      return { attributes, variants } as FamilyDetail;
+      return { attributes, attributesMore: attributesMore === true, variants } as FamilyDetail;
     },
     async linkedVariants(externalIds) {
       const linked = new Map<string, string>();

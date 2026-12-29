@@ -32,6 +32,7 @@ export async function readFamily(productr: ProductrClient, familyKey: string, va
   const id = await productr.familyId(familyKey);
   if (id === undefined) throw missing('family', familyKey);
   const detail = await productr.family(id);
+  if (detail.attributesMore) throw new ProductrError('The family of the settings has more attributes than Productr hands out at once.');
   const levels = variantKey ? variantOf(detail, variantKey).levels : [];
   const ofVariant = new Set(levels.flatMap(({ axes, attributes }) => [...axes, ...attributes]));
   return {

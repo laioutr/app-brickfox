@@ -67,8 +67,9 @@ const ATTRIBUTES = [
   attribute('color', 'select'),
   attribute('sku'),
 ];
-const FAMILIES: Record<string, { key: string; attributes: object[]; variants: object[] }> = {
+const FAMILIES: Record<string, { key: string; attributes: object[]; attributesMore?: boolean; variants: object[] }> = {
   f1: { key: 'default', attributes: ATTRIBUTES, variants: [{ key: 'byColor', levels: [{ axes: ['color'], attributes: ['weight'] }] }] },
+  f3: { key: 'large', attributes: [], attributesMore: true, variants: [] },
   f2: { key: 'shoes', attributes: [attribute('name', 'text', { perLanguage: true })], variants: [] },
 };
 const measured = (measurement: number, name: string) => ({ measurement, unit: { descriptions: inGerman({ name }) } });
@@ -138,7 +139,12 @@ function productrWith({
         if (id !== undefined) return json(200, FAMILIES[id]);
         // The second family is on a second page.
         return searchParams.has('after') ?
-            json(200, { families: [{ id: 'f2', key: 'shoes' }] })
+            json(200, {
+              families: [
+                { id: 'f2', key: 'shoes' },
+                { id: 'f3', key: 'large' },
+              ],
+            })
           : json(200, { families: [{ id: 'f1', key: 'default' }], next: 'n' });
       case 'external-ids': {
         const ids = body().ids as string[];
@@ -468,6 +474,17 @@ describe('what Productr refuses', () => {
     expect(done.refused).toBe(1);
   });
 
+  it('is left out one by one for a family Productr does not hand out whole', async () => {
+    const refuses = (row: Row) => {
+      const column = ['brand', 'weight'].find((name) => row[name]);
+      return column ? { problem: 'unknownAttribute', column } : undefined;
+    };
+    const productr = productrWith({ held: [linked('1', { family: 'f3' })], refuses });
+    const elements = [variation('1-1', { weight: measured(1, 'kg') })];
+    await run(brickfoxWith([product('1', { manufacturer: { name: 'Acme' }, variations: { elements } })]), productr);
+    expect(productr.imports.at(-1)).toEqual([{ external_id: '1-1', enabled: 'true', 'name.de': 'Produkt 1' }]);
+  });
+
   it('costs a new variant only its EAN when another variant has it', async () => {
     const refuses = (row: Row) => (row.gtin ? { problem: 'identifiersDisagree', column: 'sku' } : undefined);
     const productr = productrWith({ refuses });
@@ -676,6 +693,7 @@ describe('a run', () => {
 
   it('says which family or family variant is missing in Productr', async () => {
     await expect(readFamily(productrWith().client, 'hats')).rejects.toThrow('no family with the key hats');
+    await expect(readFamily(productrWith().client, 'large')).rejects.toThrow('more attributes than Productr hands out');
     await expect(readFamily(productrWith().client, 'default', 'bySize')).rejects.toThrow('no family variant with the key bySize');
   });
 
