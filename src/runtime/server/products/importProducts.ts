@@ -37,6 +37,8 @@ const OF_ONE_ROW = new Set(['axisChanged', 'rowsDisagree']);
 /** The record moved while Productr imported the row, by an order that was shipped for one. Nothing is wrong with the value. */
 const PASSING = 'changed';
 const PASSING_ROUNDS = 5;
+/** Productr failed on the row for a reason of its own. */
+const FAILED = 'error';
 
 /**
  * Imports products and mends what Productr refuses: it writes a row whole or not at all, so one value it does not take
@@ -103,7 +105,7 @@ export async function importProducts(productr: ProductrClient, products: readonl
         // Productr may name several problems of one row; the next round tells of one that is left.
         if (!line || named.has(number)) continue;
         named.add(number);
-        if (problem === PASSING) {
+        if (problem === PASSING || (problem === FAILED && round <= PASSING_ROUNDS)) {
           isMended = true;
           failed.add(line.product);
           continue;

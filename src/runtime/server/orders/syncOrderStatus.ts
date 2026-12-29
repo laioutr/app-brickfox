@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
 import { fulfilmentsOf, type ShippedLine } from './fulfilments';
-import { orderStatusOf } from './lineStatus';
+import { numberOf, type OrderStatus, orderStatusOf } from './lineStatus';
 import type { BrickfoxClient, StatusReport } from '../brickfox/client';
 import type { CheckoutrClient, LineQuantity, Order } from '../checkoutr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { BrickfoxError } from '../brickfox/brickfoxError';
 import { changesOf } from '../brickfox/changes';
+import { CheckoutrError } from '../checkoutr/checkoutrError';
 import { CheckoutrRefusal } from '../checkoutr/checkoutrRefusal';
 import { nameSome } from '../nameSome';
 
 const ORDERS_PER_PAGE = 100;
+const UNKNOWN = 'Checkoutr does not know the order';
+const NONE_KNOWN =
+  'Checkoutr knows none of the orders brickfox gave a status of. Check that its token is of this environment and reaches every market. If these orders are gone for good, run this task once with skipUnknown.';
 
 /** The same report again has the same key, so a lost answer makes no second one. */
 const keyOf = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -26,30 +30,47 @@ const receivedOf = ({ returns = [] }: Order, lineId: string) =>
  * only the rest is reported, so a page that comes again changes nothing. brickfox keeps the place in its list itself.
  * A cancellation is only told of: written to Checkoutr it would give the buyer's money back at once.
  */
-export async function syncOrderStatus(brickfox: BrickfoxClient, checkoutr: CheckoutrClient, log: TaskLogger) {
-  const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, notOurs: 0 };
+export async function syncOrderStatus(
+  brickfox: BrickfoxClient,
+  checkoutr: CheckoutrClient,
+  log: TaskLogger,
+  { skipUnknown = false }: { skipUnknown?: boolean } = {}
+) {
+  const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, unknown: 0, notOurs: 0 };
   const report = nameSome(log);
 
   /** What the person at brickfox should know of the order; empty when all went well. */
-  async function take({ orderId, number, lines }: NonNullable<ReturnType<typeof orderStatusOf>>): Promise<string[]> {
+  async function take({ orderId, number, lines }: OrderStatus, order: Order): Promise<string[]> {
     const problems: string[] = [];
     const tell = (message: string, fields: Record<string, string> = {}) => {
       problems.push(message);
       report(message, { order: number, ...fields });
     };
-    const order = await checkoutr.order(orderId);
-    if (!order) {
-      done.refused += 1;
-      tell('Checkoutr does not know the order');
-      return problems;
-    }
+    /** False when Checkoutr refuses it for what is in this one order; anything else ends the run, and the page comes again. */
+    const isTaken = async (write: Promise<unknown>) => {
+      try {
+        await write;
+        return true;
+      } catch (error) {
+        if (!(error instanceof CheckoutrRefusal)) throw error;
+        done.refused += 1;
+        tell(`Checkoutr refused a part of the status: ${error.reason}`);
+        return false;
+      }
+    };
+    // brickfox has the order, so an acknowledgement that was lost is made up for.
+    if (!order.acknowledgement) await isTaken(checkoutr.acknowledge(orderId, order.number));
 
     const shipped: ShippedLine[] = [];
     const returned: LineQuantity[] = [];
     let cancelled = 0;
     for (const [at, status] of lines) {
       const line = order.lines[at];
-      if (!line) continue;
+      if (!line) {
+        tell('brickfox names a line the order does not have');
+        continue;
+      }
+      if (status.isVague) tell('brickfox gave a status without its quantities, so it was not taken over');
       const newlyShipped = status.shipped - line.fulfilled;
       const shippable = line.quantity - line.cancelled - line.fulfilled;
       if (newlyShipped > shippable) tell('brickfox shipped more of a line than Checkoutr has left: it may have been cancelled there');
@@ -62,48 +83,44 @@ export async function syncOrderStatus(brickfox: BrickfoxClient, checkoutr: Check
     }
 
     const known = new Set(order.reports.flatMap(({ tracking }) => tracking));
-    if (
-      shipped.length === 0 &&
-      [...lines.values()].some(({ shipments }) => shipments.some(({ tracking }) => tracking && !known.has(tracking)))
-    ) {
-      tell('A tracking number came after its lines were reported as shipped, and Checkoutr takes none on its own');
-    }
     const before = order.lines.map(({ fulfilled }) => fulfilled);
-    for (const fulfilment of fulfilmentsOf(shipped, known)) {
-      await checkoutr.fulfil(orderId, fulfilment, keyOf(orderId, before, fulfilment));
-      done.fulfilments += 1;
+    for (const [at, fulfilment] of fulfilmentsOf(shipped, known).entries()) {
+      // Two parcels may look the same, so the place is part of the key.
+      if (await isTaken(checkoutr.fulfil(orderId, fulfilment, keyOf(orderId, before, at, fulfilment)))) done.fulfilments += 1;
+      for (const tracking of fulfilment.tracking ?? []) known.add(tracking);
+    }
+    if ([...lines.values()].some(({ shipments }) => shipments.some(({ tracking }) => tracking && !known.has(tracking)))) {
+      tell('A tracking number did not reach Checkoutr: it came after its lines were shipped, is too long or one of too many');
     }
     if (returned.length > 0) {
-      const receivedBefore = order.lines.map(({ lineId }) => receivedOf(order, lineId));
-      await checkoutr.recordReturn(orderId, returned, keyOf(orderId, receivedBefore, returned));
-      done.returns += 1;
+      // With the withdrawn ones, or a return that is recorded anew would be taken for the withdrawn one.
+      const key = keyOf(orderId, order.returns, returned);
+      if (await isTaken(checkoutr.recordReturn(orderId, returned, key))) done.returns += 1;
     }
     if (cancelled > 0) {
       done.cancelledInBrickfox += 1;
-      tell('brickfox cancelled units of an order. Nothing was given back: cancel them in Checkoutr', { units: String(cancelled) });
+      tell('brickfox cancelled units of an order. Nothing was given back: refund them in Checkoutr', { units: String(cancelled) });
     }
     return problems;
   }
 
   async function takePage(records: unknown[]) {
     const reports: StatusReport[] = [];
+    let unknown = 0;
     for (const record of records) {
       const status = orderStatusOf(record);
       if (!status) {
         done.notOurs += 1;
+        report('brickfox gave a status of an order without a position this app sent', { order: numberOf(record) });
         continue;
       }
       done.orders += 1;
-      let problems: string[];
-      try {
-        problems = await take(status);
-      } catch (error) {
-        // Refused for what is in this one order; anything else ends the run, and the page comes again.
-        if (!(error instanceof CheckoutrRefusal)) throw error;
-        done.refused += 1;
-        report('Checkoutr refused the status of an order', { order: status.number, reason: error.reason });
-        problems = [`Checkoutr refused the status: ${error.reason}`];
+      const order = await checkoutr.order(status.orderId);
+      if (!order) {
+        unknown += 1;
+        report(UNKNOWN, { order: status.number });
       }
+      const problems = order ? await take(status, order) : [UNKNOWN];
       if (status.number === '') continue;
       reports.push({
         externalEntityId: status.number,
@@ -112,6 +129,9 @@ export async function syncOrderStatus(brickfox: BrickfoxClient, checkoutr: Check
         : { type: 'info', message: 'Taken over into Checkoutr' }),
       });
     }
+    done.unknown += unknown;
+    // One may be gone; all of them speak for a wrong token, and brickfox tells a shipment only once.
+    if (unknown > 0 && unknown === reports.length && !skipUnknown) throw new CheckoutrError(NONE_KNOWN);
     if (reports.length === 0) return;
     try {
       await brickfox.reportStatus(reports);

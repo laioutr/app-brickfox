@@ -86,7 +86,8 @@ export function brickfoxOrderOf(order: Order, articles: ReadonlyMap<string, Bric
     if (!line.taxes) throw new Unsendable('a line does not say its tax');
     const taxRate = rateOf(line.taxes);
     const whole = grossOf(line.valueAfterDiscounts ?? line.lineValue, line.taxes, pricesIncludeTax);
-    const gross = Math.round((whole * units) / line.quantity);
+    // The part of the cancelled units is what Checkoutr gave back for them.
+    const gross = whole - Math.floor((whole * line.cancelled) / line.quantity);
     productsGross += gross;
     for (const [part, { quantity, price }] of unitPrices(gross, units).entries()) {
       positions.push({

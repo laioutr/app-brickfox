@@ -48,7 +48,9 @@ export function fulfilmentsOf(lines: readonly ShippedLine[], known: ReadonlySet<
 
   const reports: Fulfilment[] = [];
   if (areAssigned && parcels.size > 1) {
-    for (const { shipment, lines: units } of parcels.values()) {
+    // Those with a number first: one without may have been reported before.
+    const inOrder = [...parcels.values()].sort((a, b) => Number(!a.shipment.tracking) - Number(!b.shipment.tracking));
+    for (const { shipment, lines: units } of inOrder) {
       const inParcel: LineQuantity[] = [];
       for (const [lineId, count] of units) {
         const quantity = Math.min(count, left.get(lineId) ?? 0);

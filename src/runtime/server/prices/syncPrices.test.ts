@@ -49,7 +49,7 @@ function productrWith({
   tree = TREE_NAME.done as string | null,
   sources = ['default', 'lager-1', 'shop'],
   held = [] as object[],
-  refuses = () => undefined as { problem: string; column: string } | undefined,
+  refuses = () => undefined as { problem: string; column: string | null } | undefined,
   refusesSale = false,
   givesUpAt = 0,
   conflicts = 0,
@@ -59,7 +59,7 @@ function productrWith({
   tree?: string | null;
   sources?: string[];
   held?: object[];
-  refuses?: (row: Row) => { problem: string; column: string } | undefined;
+  refuses?: (row: Row) => { problem: string; column: string | null } | undefined;
   refusesSale?: boolean;
   /** The import that ends as failed, counted from 1. */
   givesUpAt?: number;
@@ -353,6 +353,17 @@ describe('stock', () => {
 
     moves = Infinity;
     await expect(run([sold], productr, {})).rejects.toThrow('changed the same record');
+  });
+
+  it('Productr failed on is sent again, and left out alone when it keeps failing', async () => {
+    const sold = [product(variation('a', [], [stock('shop', 0)]), variation('b', [], [stock('shop', 0)]))];
+    let failures = 1;
+    const refuses = (row: Row) => (row.external_id === 'a' && (failures -= 1) >= 0 ? { problem: 'error', column: null } : undefined);
+    const productr = productrWith({ refuses });
+    expect((await run([sold], productr, {})).done).toMatchObject({ refused: 0 });
+    expect(productr.imports).toHaveLength(2);
+    failures = Infinity;
+    expect((await run([sold], productr, {})).done).toMatchObject({ refused: 1 });
   });
 
   it('keeps warehouses apart whose keys only resemble each other', async () => {

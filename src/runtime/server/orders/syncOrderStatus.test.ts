@@ -11,6 +11,7 @@ const orderIn = (over: object = {}) => ({
   lines: [lineIn('l-a'), lineIn('l-b')],
   reports: [],
   returns: [],
+  acknowledgement: { reference: '1001' },
   ...over,
 });
 const position = (at: string, over: object = {}) => ({ externalOrderPositionId: `o-1:${at}`, orderedQuantity: 2, ...over });
@@ -26,12 +27,13 @@ const status = (positions: object[], over: object = {}) => ({
 interface World {
   pages: object[][];
   order?: object | null;
+  skipUnknown?: boolean;
   /** What Checkoutr answers a write with. */
-  refuses?: { status: number; error: string };
+  refuses?: { status: number; error: string; only?: string };
   reportFails?: boolean;
 }
 
-async function run({ pages, order = orderIn(), refuses, reportFails = false }: World) {
+async function run({ pages, order = orderIn(), refuses, reportFails = false, skipUnknown }: World) {
   const reads: string[] = [];
   const reported: any[] = [];
   const writes: { action: string; body: any; key: string | null }[] = [];
@@ -49,7 +51,7 @@ async function run({ pages, order = orderIn(), refuses, reportFails = false }: W
   const checkoutr = (async (url: string | URL | Request, init: RequestInit = {}) => {
     const action = String(url).split('/orders/')[1]!.split('/')[1];
     if (!action) return order === null ? json(404, { error: 'not found' }) : json(200, { order });
-    if (refuses) return json(refuses.status, { error: refuses.error });
+    if (refuses && (refuses.only ?? action) === action) return json(refuses.status, { error: refuses.error });
     writes.push({ action, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') });
     return json(200, {});
   }) as typeof fetch;
@@ -57,7 +59,8 @@ async function run({ pages, order = orderIn(), refuses, reportFails = false }: W
   const done = await syncOrderStatus(
     createBrickfoxClient({ email: 'a@example.test', password: 'x' }, { fetcher: brickfox }),
     createCheckoutrClient('cka_x', { fetcher: checkoutr }),
-    log
+    log,
+    { skipUnknown }
   ).catch((error: unknown) => error as Error);
   const bodies = () => writes.map(({ action, body }) => ({ [action]: body }));
   return { done, reads, reported, writes, bodies, log };
@@ -151,7 +154,76 @@ describe('what brickfox shipped', () => {
     const order = orderIn({ lines: [lineIn('l-a', 2, { fulfilled: 2 })] });
     const { bodies, log } = await run({ pages: [[status([position('1', shipped(2, parcel('T9')))])]], order });
     expect(bodies()).toEqual([]);
-    expect(log.lines[0]!.message).toContain('tracking number came after');
+    expect(log.lines[0]!.message).toContain('tracking number did not reach');
+  });
+});
+
+describe('a report', () => {
+  const keysOf = async (order: object, over: object) =>
+    (await run({ pages: [[status([position('1', over)])]], order })).writes.map(({ key }) => key);
+
+  it('has a key of its own whenever something was reported or withdrawn before it', async () => {
+    const [first] = await keysOf(orderIn(), { shippedQuantity: 1 });
+    const [again] = await keysOf(orderIn(), { shippedQuantity: 1 });
+    const [second] = await keysOf(orderIn({ lines: [lineIn('l-a', 2, { fulfilled: 1 })] }), { shippedQuantity: 2 });
+    expect(again).toBe(first);
+    expect(second).not.toBe(first);
+
+    const all = [lineIn('l-a', 2, { fulfilled: 2 })];
+    const record = { state: 'received', withdrawnAt: null as string | null, lines: [{ lineId: 'l-a', quantity: 1 }] };
+    const keys = [
+      ...(await keysOf(orderIn({ lines: all }), { returnedQuantity: 1 })),
+      ...(await keysOf(orderIn({ lines: all, returns: [record] }), { returnedQuantity: 2 })),
+      ...(await keysOf(orderIn({ lines: all, returns: [{ ...record, withdrawnAt: 'x' }] }), { returnedQuantity: 1 })),
+    ];
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it('of two parcels that look the same is made twice', async () => {
+    const parcels = [parcel('', { carrier: '', shippedQuantity: 1 }), parcel('9'.repeat(129), { carrier: '', shippedQuantity: 1 })];
+    const { writes, log } = await run({ pages: [[status([position('1', shipped(2, ...parcels))])]] });
+    expect(writes.map(({ body }) => body)).toEqual([1, 1].map((quantity) => ({ lines: [{ lineId: 'l-a', quantity }] })));
+    expect(new Set(writes.map(({ key }) => key)).size).toBe(2);
+    expect(log.lines).toEqual([expect.objectContaining({ message: expect.stringContaining('is too long') })]);
+  });
+
+  it('names at most ten numbers, and the rest is told of', async () => {
+    const parcels = Array.from({ length: 11 }, (_, at) => parcel(`T${at}`));
+    const { bodies, log } = await run({ pages: [[status([position('1', shipped(2, ...parcels))])]] });
+    expect(bodies()[0]!.fulfilments.tracking).toHaveLength(10);
+    expect(log.lines).toHaveLength(1);
+  });
+
+  it('gives the units left to the parcel with a number', async () => {
+    const parcels = [parcel('', { shippedQuantity: 1 }), parcel('T2', { shippedQuantity: 1 })];
+    const order = orderIn({ lines: [lineIn('l-a', 2, { fulfilled: 1 })] });
+    const { bodies } = await run({ pages: [[status([position('1', shipped(2, ...parcels))])]], order });
+    expect(bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }], carrier: 'DHL', tracking: ['T2'] } }]);
+  });
+
+  it('that is refused does not keep the return back', async () => {
+    const refuses = { status: 409, error: 'order state', only: 'fulfilments' };
+    const { bodies, done, reported } = await run({ pages: [[status([position('1', { returnedQuantity: 2 })])]], refuses });
+    expect(bodies()).toEqual([{ returns: { lines: [{ lineId: 'l-a', quantity: 2 }], state: 'received' } }]);
+    expect(done).toMatchObject({ refused: 1, returns: 1, fulfilments: 0 });
+    expect(reported[0]).toMatchObject({ type: 'warning' });
+  });
+});
+
+describe('a status', () => {
+  it('without quantities says for the whole line only what it can', async () => {
+    const rest = await run({ pages: [[status([position('1', { status: 'shipped', cancelledQuantity: 1 })])]] });
+    expect(rest.bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }] } }]);
+    for (const vague of ['partlyshipped', 'partlyreturned', 'fulfilled']) {
+      const { writes, reported } = await run({ pages: [[status([position('1', { status: vague })])]] });
+      expect(writes).toEqual([]);
+      expect(reported[0]).toMatchObject({ type: 'warning', message: expect.stringContaining('without its quantities') });
+    }
+  });
+
+  it('of a line the order does not have is told of', async () => {
+    const { reported } = await run({ pages: [[status([position('9', shipped(1))])]] });
+    expect(reported[0]).toMatchObject({ type: 'warning' });
   });
 });
 
@@ -205,6 +277,9 @@ describe('a page', () => {
     const { done, writes, reported } = await run({ pages: [[foreign, status([])]] });
     expect(done).toMatchObject({ notOurs: 2, orders: 0 });
     expect([writes, reported]).toEqual([[], []]);
+    const mixed = position('1', { externalOrderPositionId: 'o-2:2', shippedQuantity: 1 });
+    const { bodies } = await run({ pages: [[status([position('1', shipped(1)), mixed])]] });
+    expect(bodies()).toEqual([{ fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }] } }]);
   });
 
   it('goes on after an order Checkoutr refuses or does not know', async () => {
@@ -214,7 +289,21 @@ describe('a page', () => {
       ['warning', '1001'],
       ['warning', '1002'],
     ]);
-    expect((await run({ pages: [two], order: null })).done).toMatchObject({ refused: 2 });
+  });
+
+  it('is kept while Checkoutr knows none of its orders, until a person goes past it', async () => {
+    const { done, reads, reported } = await run({ pages: [two], order: null });
+    expect((done as Error).message).toContain('knows none of the orders');
+    expect([reads.length, reported]).toEqual([1, []]);
+    const past = await run({ pages: [two], order: null, skipUnknown: true });
+    expect(past.done).toMatchObject({ unknown: 2 });
+    expect(past.reads).toHaveLength(2);
+    expect(past.reported.map(({ type }) => type)).toEqual(['warning', 'warning']);
+  });
+
+  it('acknowledges an order whose acknowledgement was lost', async () => {
+    const { bodies } = await run({ pages: [[status([position('1', shipped(1))])]], order: orderIn({ acknowledgement: null }) });
+    expect(bodies()).toEqual([{ ack: { reference: '1001' } }, { fulfilments: { lines: [{ lineId: 'l-a', quantity: 1 }] } }]);
   });
 
   it('is not acknowledged when Checkoutr fails or another write came first', async () => {

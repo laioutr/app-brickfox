@@ -38,7 +38,7 @@ interface Answer {
   body: Record<string, unknown>;
 }
 
-function objectOf(text: string): Record<string, unknown> {
+function bodyOf(text: string): Record<string, unknown> {
   try {
     const value: unknown = JSON.parse(text);
     return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
@@ -87,7 +87,7 @@ export function createBrickfoxClient(
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       // Read here, so an answer cut off by the time limit or a stopped run is no empty answer.
-      return { status: response.status, body: objectOf(await response.text()) };
+      return { status: response.status, body: bodyOf(await response.text()) };
     } catch {
       signal?.throwIfAborted();
       if (timeout.aborted) throw new BrickfoxTimeout('brickfox did not answer. Try again later.');

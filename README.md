@@ -163,15 +163,18 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
 - Payment and shipping method go with the code and the name they have in Checkoutr; of several shipments the first one's. brickfox
   support assigns them, or the hook below changes them.
 - **An order that would be booked wrongly is not sent**, but reported and tried again at every run: an article that is not from
-  brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in
-  brickfox by hand and report all of it as shipped in Checkoutr.
+  brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in brickfox by hand and run `hand-over-orders` once
+  with `handledByHand`, a list of order numbers: Checkoutr no longer hands them over. Their shipment does not come back by itself then, and
+  where the shop captures at shipment, a person captures the money in Checkoutr.
 - **Known limit:** Productr hands out brickfox's ids of a product's first 20 variants only. An order of a later one is not sent.
 - An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
 - **What brickfox shipped is reported to Checkoutr** with carrier and tracking number, a parcel at a time where brickfox says what
-  is in it. A tracking number that comes after its lines were shipped is only reported.
+  is in it. A tracking number that comes after its lines were shipped is only reported, and so is a status without quantities.
+- **Where Checkoutr knows none of the orders on a page, the run ends and the page is kept**: the token is of another environment or
+  does not reach the market. Once the orders really are gone, run `sync-order-status` with `skipUnknown`.
 - Where the shop captures at shipment, that report is what takes the buyer's money for the shipped units.
 - **Units that came back are recorded as returned**; nothing is refunded.
-- **A cancellation in brickfox is only reported.** Written to Checkoutr it would give the money back at once: cancel the units
+- **A cancellation in brickfox is only reported.** Written to Checkoutr it would give the money back at once: refund the units
   there yourself.
 - What became of each status is shown in brickfox's log of the order. The task's log names orders by their number, never a buyer.
 

@@ -65,6 +65,8 @@ export interface Order {
   billingAddress: OrderAddress;
   personErased?: object;
   reports: { kind: string; tracking: string[] }[];
+  /** This app's own; null while it has not acknowledged the order. */
+  acknowledgement?: object | null;
   /** Only with one order read alone. */
   returns?: { state: string; withdrawnAt: string | null; lines: LineQuantity[] }[];
 }

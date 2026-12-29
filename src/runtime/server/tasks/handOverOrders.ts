@@ -9,11 +9,16 @@ import { settingsOf } from '../settings';
 export default defineBrickfox.task({
   name: 'hand-over-orders',
   description: "Hands Checkoutr's paid orders over to brickfox, from the day the settings name.",
-  input: z.object({}),
+  input: z.object({
+    handledByHand: z
+      .array(z.string())
+      .optional()
+      .describe('Numbers of orders entered in brickfox by hand: marked as taken over in Checkoutr and never sent.'),
+  }),
   on: { cron: '*/5 * * * *' },
   timeout: '1h',
   concurrency: { max: 1, whenFull: 'skip' },
-  run: async (_input, ctx) => {
+  run: async ({ handledByHand }, ctx) => {
     const settings = settingsOf(useRuntimeConfig());
     if (!settings.checkoutrToken || !settings.checkoutrOrdersFrom) {
       ctx.log.info('No orders are handed over: the settings name no Checkoutr token or no day to begin');
@@ -26,7 +31,11 @@ export default defineBrickfox.task({
     }
     const { hooks } = useNitroApp();
     const clients = { ...clientsOf(settings, { signal: ctx.signal }), checkoutr: checkoutrOf(settings, ctx.signal) };
-    const done = await handOverOrders(clients, ctx.log, { from, mapOrder: (context) => hooks.callHook('brickfox:order', context) });
+    const done = await handOverOrders(clients, ctx.log, {
+      from,
+      handledByHand,
+      mapOrder: (context) => hooks.callHook('brickfox:order', context),
+    });
     ctx.log.info('Orders handed over', done);
     return done;
   },

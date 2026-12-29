@@ -58,13 +58,25 @@ interface World {
   pages: Order[][];
   /** What brickfox answers, order by order; the last one for all that follow. */
   answers?: Answer[];
+  /** What an order has become once it is held. */
+  become?: Record<string, Partial<Order>>;
+  handledByHand?: string[];
   heldBack?: string[];
   ackRefused?: boolean;
   isCut?: boolean;
   mapOrder?: MapOrder;
 }
 
-async function run({ pages, answers = [TAKEN], heldBack = [], ackRefused = false, isCut = false, mapOrder }: World) {
+async function run({
+  pages,
+  answers = [TAKEN],
+  become = {},
+  handledByHand,
+  heldBack = [],
+  ackRefused = false,
+  isCut = false,
+  mapOrder,
+}: World) {
   const sent: any[] = [];
   /** Every write of both sides, in order. */
   const steps: string[] = [];
@@ -84,6 +96,7 @@ async function run({ pages, answers = [TAKEN], heldBack = [], ackRefused = false
       const page = Number(searchParams.get('cursor') ?? 0);
       return json(200, { orders: pages[page] ?? [], next: page + 1 < pages.length ? String(page + 1) : null });
     }
+    if (!action) return json(200, { order: { ...pages.flat().find(({ orderId }) => orderId === id), ...become[id] } });
     const reference = action === 'ack' ? ` ${(JSON.parse(String(init.body)) as { reference: string }).reference}` : '';
     steps.push(`${action} ${id}${reference}`);
     if (action === 'handover' && heldBack.includes(id)) return json(409, { error: 'order state' });
@@ -113,7 +126,7 @@ async function run({ pages, answers = [TAKEN], heldBack = [], ackRefused = false
     productr: createProductrClient('prt_x', { fetcher: productr }),
   };
   const reasons = () => log.lines.map(({ fields }) => fields?.reason).filter(Boolean);
-  const result = handOverOrders(clients, log, { from: new Date('2027-01-01T00:00:00Z'), mapOrder });
+  const result = handOverOrders(clients, log, { from: new Date('2027-01-01T00:00:00Z'), handledByHand, mapOrder });
   const done = await result.catch((error: unknown) => error as Error);
   return { done, sent, steps, log, reasons, productReads: () => productReads };
 }
@@ -248,6 +261,23 @@ describe('an order', () => {
     expect(done).toMatchObject({ handedOver: 1, notSent: 1 });
   });
 
+  it('goes as it is once held, not as it was when the page was read', async () => {
+    const two = order('1', { lines: [line('a', { quantity: 2 })], totals: { total: eur(1490) } });
+    const cancelled = await run({ pages: [[two]], become: { 'o-1': { lines: [line('a', { quantity: 2, cancelled: 1 })] } } });
+    expect(positions(cancelled.sent[0])).toEqual([[1, 5, 19]]);
+
+    const erased = await run({ pages: [[two]], become: { 'o-1': { email: undefined, personErased: {} } } });
+    expect(erased.sent).toEqual([]);
+
+    const shipped = await run({ pages: [[two]], become: { 'o-1': { lines: [line('a', { quantity: 2, fulfilled: 2 })] } } });
+    expect(shipped.steps).toEqual(['handover o-1', 'ack o-1 shipped without brickfox']);
+  });
+
+  it('keeps the cent Checkoutr kept when units were cancelled', async () => {
+    const { sent } = await run({ pages: [[order('1', { lines: [line('a', { quantity: 3, cancelled: 2 })] })]] });
+    expect(positions(sent[0])).toEqual([[1, 3.34, 19]]);
+  });
+
   it('says when Productr hands out no id because the product has many variants', async () => {
     const { reasons } = await run({ pages: [[order('1', { lines: [line('z')] })]], isCut: true });
     expect(reasons()).toEqual([expect.stringContaining('past the first 20 variants')]);
@@ -269,6 +299,12 @@ describe('a hand-over', () => {
     expect(done).toMatchObject({ beforeStart: 1, shippedElsewhere: 1, handedOver: 0 });
   });
 
+  it('is done with orders a person took care of', async () => {
+    const { done, steps } = await run({ pages: [[order('1'), order('2', { lines: [line('own')] })]], handledByHand: ['2'] });
+    expect(steps).toEqual(['handover o-1', 'send 1', 'ack o-1 1', 'ack o-2 handled by hand']);
+    expect(done).toMatchObject({ handledByHand: 1, notSent: 0 });
+  });
+
   it('acknowledges what brickfox has, even as faulty, and nothing else', async () => {
     const answers = [
       { body: { imported: 0, duplicates: 1 } },
@@ -284,14 +320,19 @@ describe('a hand-over', () => {
   });
 
   it('goes on after an order brickfox fails on, and ends when it fails on one after the other', async () => {
-    const orders = ['1', '2', '3', '4', '5'].map((number) => order(number));
+    const orders = ['1', '2', '3', '4', '5', '6'].map((number) => order(number));
     const failing = { status: 500 };
     const once = await run({ pages: [orders], answers: [failing, failing, TAKEN, failing, TAKEN] });
-    expect(once.done).toMatchObject({ handedOver: 2, notSent: 3 });
+    expect(once.done).toMatchObject({ handedOver: 3, notSent: 3 });
+
+    // Three it always fails on do not keep the others back: the last one shows that brickfox is there.
+    const head = await run({ pages: [orders], answers: [failing, failing, failing, TAKEN] });
+    expect(head.steps.filter((step) => step.startsWith('ack'))).toEqual(['ack o-6 6', 'ack o-4 4', 'ack o-5 5']);
+    expect((await run({ pages: [orders.slice(0, 3)], answers: [failing] })).done).toBeInstanceOf(Error);
 
     const down = await run({ pages: [orders], answers: [failing] });
     expect(down.done).toBeInstanceOf(Error);
-    expect(down.steps.filter((step) => step.startsWith('send'))).toHaveLength(3);
+    expect(down.steps.filter((step) => step.startsWith('send'))).toHaveLength(4);
     expect(down.steps.some((step) => step.startsWith('ack'))).toBe(false);
   });
 
@@ -324,6 +365,7 @@ describe('startOfOrders', () => {
   it('reads a day or an hour of it, and nothing that is no date', () => {
     expect(startOfOrders(' 2027-01-15 ').toISOString()).toBe('2027-01-15T00:00:00.000Z');
     expect(startOfOrders('2027-01-15T08:00+01:00').toISOString()).toBe('2027-01-15T07:00:00.000Z');
-    for (const none of ['15.01.2027', '2027', '2027-13-01', 'soon']) expect(() => startOfOrders(none)).toThrow('is no date');
+    for (const none of ['15.01.2027', '2027', '2027-13-01', '2027-02-30', '2027-02-30T08:00Z', 'soon'])
+      expect(() => startOfOrders(none)).toThrow('is no date');
   });
 });
