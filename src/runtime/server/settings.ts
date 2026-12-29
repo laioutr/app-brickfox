@@ -11,6 +11,14 @@ export interface BrickfoxSettings {
   productrFamily: string;
   /** The key of its family variant, for products with several variants. */
   productrFamilyVariant: string;
+  /** The keys of the price lists for brickfox's prices, one per currency, with commas between them. */
+  productrPriceList: string;
+  /** The same for its special prices. */
+  productrSalePriceList: string;
+  /** The same for its recommended retail prices. */
+  productrRecommendedPriceList: string;
+  /** The key of the one source every warehouse goes to; empty to have each go to the source of the same key. */
+  productrStockSource: string;
 }
 
 type SettingName = keyof BrickfoxSettings;
@@ -23,6 +31,10 @@ const LABELS: Record<SettingName, string> = {
   productrToken: 'Productr token',
   productrFamily: 'Productr family',
   productrFamilyVariant: 'Productr family variant',
+  productrPriceList: 'Price list',
+  productrSalePriceList: 'Sale price list',
+  productrRecommendedPriceList: 'Recommended price list',
+  productrStockSource: 'Stock source',
 };
 
 /** The app's settings as this deployment holds them. Those the task needs beside the access and does not find are named. */

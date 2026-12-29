@@ -7,9 +7,9 @@ import type { BrickfoxClient } from '../brickfox/client';
 import type { ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
-import { ROOT_KEY } from '../categories/categoryKey';
-import { TREE_NAME, treeLabel } from '../categories/treeName';
+import { TREE_NAME } from '../categories/treeName';
 import { nameSome } from '../nameSome';
+import { askForPrices, importTree, nameTree } from '../prices/pricesPending';
 
 /** One import holds a page, and a page is acknowledged once its import is through. */
 const PRODUCTS_PER_PAGE = 100;
@@ -24,7 +24,7 @@ export type MapProduct = (context: { product: unknown; rows: ProductRow[] }) => 
 
 /** The tree of the categories, with where the first import stands. */
 async function openCategories(productr: ProductrClient) {
-  const root = (await productr.categoryTrees()).find((tree) => tree.key === ROOT_KEY);
+  const root = await importTree(productr);
   if (!root || root.label.en === TREE_NAME.categoriesMissing) return undefined;
   return { root, keys: new Set((await productr.categoriesOf(root.id)).map(({ key }) => key)) };
 }
@@ -133,6 +133,9 @@ export async function syncProducts(
       const ready = await preparedOf(record, product, await known.held(product));
       if (ready) prepared.push(ready);
     }
+    const hasNew = prepared.some(({ rows }) => rows.some((row) => !known.isLinked({ externalId: row.external_id ?? '' })));
+    // Before as well, since a run that breaks off in between finds them linked the next time.
+    if (hasNew) await askForPrices(productr);
     const imported = await importProducts(productr, prepared, {
       report,
       signal,
@@ -145,6 +148,7 @@ export async function syncProducts(
         return familyId ? attributesOfFamily(`id ${familyId}`, async () => familyId) : undefined;
       },
     });
+    if (hasNew) await askForPrices(productr);
     for (const column of imported.ignored) ignoredColumns.add(column);
     done.created += imported.created;
     done.changed += imported.changed;
@@ -155,7 +159,7 @@ export async function syncProducts(
   /** From here on brickfox knows where the first import stands, so a run that breaks off is gone on with. */
   async function markStarted() {
     if (!isFirst) return;
-    await productr.updateCategory(root.id, { label: treeLabel(TREE_NAME.done), revision: root.revision });
+    await nameTree(productr, root, TREE_NAME.pricesMissing);
     isFirst = false;
   }
 

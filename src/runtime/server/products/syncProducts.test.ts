@@ -3,28 +3,12 @@ import { readFamily } from './familyModel';
 import { csvOf, filesOf } from './importFile';
 import { isGtin } from './productRows';
 import { isWeeklyProductExport, type MapProduct, syncProducts } from './syncProducts';
+import { json, logger, pagesOfBrickfox, type Row, rowsIn } from '../../../../test/fakes';
 import { BrickfoxTimeout } from '../brickfox/brickfoxTimeout';
 import { createBrickfoxClient } from '../brickfox/client';
 import { categoryKeyOf } from '../categories/categoryKey';
 import { TREE_NAME } from '../categories/treeName';
 import { createProductrClient } from '../productr/client';
-
-const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-type Row = Record<string, string>;
-
-/** A file of an import read back by its header. */
-function rowsIn(csv: string): Row[] {
-  const lines: string[][] = [[]];
-  for (const [, quoted, plain, end] of csv.matchAll(/(?:"((?:[^"]|"")*)"|([^,\n]*))(,|\n|$)/g)) {
-    lines.at(-1)!.push(quoted?.replaceAll('""', '"') ?? plain ?? '');
-    if (end === '\n') lines.push([]);
-    if (end === '') break;
-  }
-  const [header, ...rows] = lines;
-  return rows.map((cells) =>
-    Object.fromEntries(header!.map((column, at) => [column, cells[at]!] as const).filter(([, cell]) => cell !== ''))
-  );
-}
 
 const inGerman = (texts: object) => ({ elements: [{ ...texts, language: { shortIsoCode: 'DE' } }] });
 const variation = (id: string, more: object = {}) => ({ externalId: id, itemNumber: `SKU-${id}`, status: true, ...more });
@@ -38,14 +22,7 @@ const product = (id: string, more: object = {}) => ({
 const colour = (value: string) => ({ options: { elements: [{ name: 'Color', value }] } });
 
 function brickfoxWith(...pages: object[][]) {
-  const reads: string[] = [];
-  const fetcher = (async (url: string | URL | Request) => {
-    const { pathname, search, searchParams } = new URL(String(url));
-    if (pathname === '/api/login_check') return json(200, { token: 'jwt' });
-    reads.push(`${pathname}${search}`);
-    const page = Number(searchParams.get('cursor') ?? 0);
-    return json(200, { elements: pages[page] ?? [], nextCursor: String(page + 1), hasMore: page + 1 < pages.length });
-  }) as typeof fetch;
+  const { reads, fetcher } = pagesOfBrickfox(...pages);
   return { reads, client: createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher }) };
 }
 
@@ -216,14 +193,6 @@ function productrWith({
     }
   }) as typeof fetch;
   return { imports, writes, starts, addresses, client: createProductrClient('prt_x', { fetcher }) };
-}
-
-function logger() {
-  const lines: { message: string; fields?: Record<string, unknown> }[] = [];
-  const add = (message: string, fields?: Record<string, unknown>) => {
-    lines.push({ message, fields });
-  };
-  return { lines, info: add, warn: add, error: add, debug: add };
 }
 
 type Options = { fullExport?: boolean; mapProduct?: MapProduct; familyVariant?: string };
@@ -625,7 +594,7 @@ describe("the project's own mapping", () => {
     const { says } = await run(brickfoxWith([product('1'), product('2')]), productr, { mapProduct });
     expect(productr.imports[0]!.map((row) => row.external_id)).toEqual(['2-1']);
     expect(says('own mapping failed')).toEqual({ product: '1', reason: 'no family' });
-    expect(productr.writes).toEqual([]);
+    expect(productr.writes.filter(({ path }) => path.startsWith('products/'))).toEqual([]);
   });
 });
 
@@ -661,7 +630,24 @@ describe('a run', () => {
     const productr = productrWith({ tree: TREE_NAME.productsMissing });
     await run(brickfox, productr);
     expect(brickfox.reads).toEqual([`${EVERY}&fullExport=true`, `${EVERY}&cursor=1`, `${EVERY}&cursor=2`]);
-    expect(productr.writes).toEqual([{ path: 'categories/tree', body: { label: { en: 'brickfox', de: 'brickfox' }, revision: 1 } }]);
+    expect(productr.writes).toEqual([
+      { path: 'categories/tree', body: { label: { en: TREE_NAME.pricesMissing, de: TREE_NAME.pricesMissing }, revision: 1 } },
+    ]);
+  });
+
+  it('has the prices read again for a variant new to Productr, and not for one it knows', async () => {
+    const label = { en: TREE_NAME.pricesMissing, de: TREE_NAME.pricesMissing };
+    const asked = { path: 'categories/tree', body: { label, revision: 1 } };
+    for (const tree of [TREE_NAME.done, TREE_NAME.pricesMissing]) {
+      const productr = productrWith({ tree });
+      await run(brickfoxWith([product('1')]), productr);
+      // Before its import and after it: a run of the prices in between has not found the variant yet.
+      expect(productr.writes).toEqual([asked, asked]);
+    }
+    const held = [{ id: 'p1', code: 'brickfox-1-product', variants: [{ id: 'v1', sku: 'SKU-1-1', externalId: '1-1' }] }];
+    const productr = productrWith({ held });
+    await run(brickfoxWith([product('1')]), productr);
+    expect(productr.writes).toEqual([]);
   });
 
   it('acknowledges no page whose import Productr gave up, and leaves the first import open', async () => {

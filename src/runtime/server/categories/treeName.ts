@@ -7,6 +7,8 @@ export const TREE_NAME = {
   categoriesMissing: 'brickfox (first import not finished)',
   /** No page of products was taken yet: the next run asks for all of them. */
   productsMissing: 'brickfox (products not imported yet)',
+  /** Variants are new since the prices were read last: their next run asks for all of them. */
+  pricesMissing: 'brickfox (prices not imported yet)',
   done: 'brickfox',
 } as const;
 

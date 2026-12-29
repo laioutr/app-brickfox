@@ -13,7 +13,7 @@ export async function heldProducts(productr: ProductrClient, products: readonly 
   const variants = products.flatMap((product) => product.variants);
   const linked = await productr.linkedVariants([...new Set(variants.map(({ externalId }) => externalId))]);
   const skus = await productr.heldSkus([...new Set(variants.map(({ sku }) => sku).filter(Boolean))]);
-  const isLinked = ({ externalId }: BrickfoxVariant) => linked.has(externalId);
+  const isLinked = ({ externalId }: Pick<BrickfoxVariant, 'externalId'>) => linked.has(externalId);
   let refused = 0;
 
   async function attempt(product: BrickfoxProduct, write: () => Promise<unknown>): Promise<boolean> {

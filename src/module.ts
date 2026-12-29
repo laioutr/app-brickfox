@@ -20,6 +20,10 @@ const module: NuxtModule<ModuleOptions> = defineNuxtModule<ModuleOptions>({
       productrToken: options.productrToken ?? '',
       productrFamily: options.productrFamily ?? '',
       productrFamilyVariant: options.productrFamilyVariant ?? '',
+      productrPriceList: options.productrPriceList ?? '',
+      productrSalePriceList: options.productrSalePriceList ?? '',
+      productrRecommendedPriceList: options.productrRecommendedPriceList ?? '',
+      productrStockSource: options.productrStockSource ?? '',
     } satisfies BrickfoxSettings;
 
     await registerLaioutrApp({ name, version, taskDirs: [resolve('./runtime/server/tasks')] });

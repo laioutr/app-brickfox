@@ -37,7 +37,7 @@
       },
       {
         "label": "Productr",
-        "description": "An Owner issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read, categories:write, model:read and stock:read. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
+        "description": "An Owner issues it in Productr under API access: a plain token with the connected system brickfox and the scopes files:read, files:write, products:read, products:write, categories:read, categories:write, model:read, stock:read, stock:write, prices:read and prices:write. It ends after 366 days at the latest; fill in a new one before then. The test shows that Productr accepts the token, not that it has every scope.",
         "fields": [
           {
             "name": "productrToken",
@@ -71,6 +71,36 @@
             "type": "text",
             "label": "Family variant",
             "description": "The key of the family variant for products with several variants, such as defaultByColorAndSize. Its axes need the keys of brickfox's options. While it is empty, a product with several variants is refused and reported."
+          }
+        ]
+      },
+      {
+        "label": "Prices and stock",
+        "description": "Where brickfox's prices and stock go in Productr. A list takes one currency: for several, name a list for each with commas between them. After a change here, deploy and run brickfox.sync-prices once with fullExport.",
+        "fields": [
+          {
+            "name": "productrPriceList",
+            "type": "text",
+            "label": "Price list",
+            "description": "The key of the price list for brickfox's prices, such as retail. While it is empty, no prices are taken over."
+          },
+          {
+            "name": "productrSalePriceList",
+            "type": "text",
+            "label": "Sale price list",
+            "description": "The key of a price list of the kind sale for brickfox's special prices. Keep it for them alone: a special price that ends in brickfox is removed there. While it is empty, special prices are left out."
+          },
+          {
+            "name": "productrRecommendedPriceList",
+            "type": "text",
+            "label": "Recommended price list",
+            "description": "The key of a price list of the kind recommended for the recommended retail prices."
+          },
+          {
+            "name": "productrStockSource",
+            "type": "text",
+            "label": "Stock source",
+            "description": "The key of one stock source, such as default, that gets the stock of all warehouses added up. While it is empty, each warehouse goes to the source whose key is brickfox's id of the warehouse, and one without such a source is left out."
           }
         ]
       }

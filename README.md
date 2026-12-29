@@ -1,7 +1,8 @@
 # @laioutr/app-brickfox
 
-Connects [brickfox](https://www.brickfox.de) to a [Laioutr](https://laioutr.com) project. **So far it brings the categories and products; prices and stock are to come.** It is being
-built to bring brickfox's catalogue, prices and stock into Productr, where they are kept; the app itself stores nothing.
+Connects [brickfox](https://www.brickfox.de) to a [Laioutr](https://laioutr.com) project. It brings
+brickfox's categories, products, prices and stock into Productr, where they are kept; the app itself stores nothing. **Orders
+are to come.**
 
 It is one package: its settings, its tasks and, where a storefront needs a live answer of brickfox, its server routes.
 There is no service, database or admin of its own.
@@ -23,10 +24,12 @@ There is no service, database or admin of its own.
    earlier when the person who issued it leaves the organization or loses access to Productr's API. Neither the Test nor the task proves its write scopes or its connected system.
 4. In Productr, make the family new products go to, with an attribute for each value you want from brickfox (see
    [Products](#products)), and a family variant if products have several variants. Fill in their keys in the settings.
-5. Deploy the environment: a changed setting takes effect with the next deployment.
-6. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side.
-7. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category. The products follow by
-   themselves once it is through.
+5. For prices, name the price lists they go to in the settings, and for stock make a source in Productr for each warehouse (see
+   [Prices and stock](#prices-and-stock)).
+6. Deploy the environment: a changed setting takes effect with the next deployment.
+7. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side.
+8. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category. The products follow by
+   themselves once it is through, and the prices and stock after them.
 
 ## Tasks
 
@@ -35,6 +38,7 @@ There is no service, database or admin of its own.
 | `check-connection` | by hand                                | Signs in at brickfox and at Productr and reads one thing of each  |
 | `sync-categories`  | hourly, everything on Sunday           | Takes brickfox's changed categories over into Productr            |
 | `sync-products`    | every 15 minutes, everything on Sunday | Takes brickfox's changed products and variants over into Productr |
+| `sync-prices`      | every 5 minutes, everything on Sunday  | Takes brickfox's changed prices and stock over into Productr      |
 
 ### Categories
 
@@ -48,8 +52,9 @@ There is no service, database or admin of its own.
   counts them all. A category whose parent has not come yet sits at the top until
   a run brings both, the full one on Sunday at the latest.
 - Until the first import is through, the tree is called "brickfox (first import not finished)" and every run reads
-  everything; then "brickfox (products not imported yet)" until the first products are in. Do not rename it before it is
-  called "brickfox".
+  everything; then "brickfox (products not imported yet)" until the first products are in, and "brickfox (prices not imported
+  yet)" whenever variants are new since the prices were read. The app reads the name to know where it stands: do not rename
+  the tree.
 - **Known limit:** Productr hands out at most 200 KB of a tree at once, and the app fills 160 KB of it: about 400 categories without descriptions, far fewer
   with long ones. The task stops before the tree grows past that, says so, and takes nothing further.
 
@@ -85,6 +90,8 @@ There is no service, database or admin of its own.
 - A variant Productr refuses is reported with the reason and comes again when it changes in brickfox, on Sunday. The
   full read of Sunday is started once, at 03:03 UTC; a run still going on then takes its place. A run names the first 50 problems and counts them all.
 - Images are not brought yet.
+- **New variants have all prices and stock read again** by the next run of `sync-prices`, because brickfox hands each out once
+  and perhaps before Productr has the variant.
 
 #### A mapping of your own
 
@@ -106,6 +113,28 @@ its product out, with its message in the log.
 
 After brickfox refuses the email or the password, a run does not send them again in its retries, but the next scheduled run
 tries once. Correct them soon: whether brickfox locks an access after repeated failures is not documented.
+
+### Prices and stock
+
+- **Prices go to the lists the settings name**, one list a currency: brickfox's price to a regular list, its special price to
+  a sale list, its recommended retail price to a recommended one. The task stops and says so when a list is missing or of
+  another kind.
+- A price without tax is left out of a list whose prices are with tax, and the other way round; so is a price of 0, and one
+  of two prices in the same currency. Each is reported.
+- **A special price is set with its end and removed once brickfox no longer sends it.** Only prices written by a connected
+  system are removed; one a person set there stays until brickfox has a special price for the variant.
+- **Stock goes to the source whose key is brickfox's id of the warehouse**; case, spaces, `-` and `_` do not count. The log
+  names the warehouses without one. With a stock source in the settings, all warehouses are added up there instead.
+- **The last write counts**: a price or quantity a person set in Productr is overwritten with the next change in brickfox, or
+  on Sunday.
+- A price emptied in brickfox stays in Productr, and so does the stock of a warehouse brickfox no longer names for a variant:
+  set it to 0 in brickfox before taking it away.
+- Productr does not know stock that never runs out: such a variant is sold as far as its quantity goes. The log counts them.
+- Prices from a larger quantity, minimum stock and delivery times are not brought.
+- Prices and stock of variants Productr does not hold are left out and counted; they come once the variant is there.
+- After a change of these settings, run `brickfox.sync-prices` once with `fullExport`. The full read of Sunday starts at 04:00
+  UTC, unless a run is still going on then.
+- With neither a price list nor a stock source named, and no source in Productr but `default`, the task does nothing.
 
 ## What brickfox's API does that surprises
 

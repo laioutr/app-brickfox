@@ -14,6 +14,34 @@ export interface FileColumns {
   locales: string[];
 }
 
+export interface PriceList {
+  id: string;
+  key: string;
+  currency: string;
+  /** `regular`, `sale`, `recommended` or `cost`. */
+  kind: string;
+  /** Null where nobody said it. */
+  taxIncluded: boolean | null;
+}
+
+/** A price on a list, in minor units. */
+export interface ListedPrice {
+  variantId: string;
+  price: { amount: number };
+  minQuantity: number;
+  validFrom: string | null;
+  validTo: string | null;
+  /** `connector` for one written with a connected system's token. */
+  originKind: string;
+}
+
+/** Which price of one unit without a start is meant. */
+interface PriceNamed {
+  variantId: string;
+  priceListId: string;
+  amount: number;
+}
+
 /** A category of a tree; the root is none of them. */
 export interface Category {
   id: string;
@@ -102,6 +130,12 @@ export interface ProductrClient {
   uploadImport(csv: string): Promise<{ id: string; total: number; columns: ImportColumn[] }>;
   startImport(id: string, columns: ImportColumn[], total: number): Promise<unknown>;
   importRun(id: string): Promise<ImportRun>;
+  priceLists(): Promise<PriceList[]>;
+  /** Every current price of a list. */
+  pricesOf(priceListId: string): Promise<ListedPrice[]>;
+  setPrice(price: PriceNamed & { validTo: string | null }): Promise<unknown>;
+  /** `amount` is the one read; Productr refuses the removal where it holds another by now. */
+  removePrice(price: PriceNamed): Promise<unknown>;
 }
 
 /** Productr takes a bounded number of calls a minute; a long run waits instead of failing. */
@@ -116,8 +150,10 @@ export const TREE_BYTES = 160_000;
 
 const LINKS_PER_READ = 100;
 const SKUS_PER_READ = 50;
-/** Families are read a page at a time; no project has as many. */
-const FAMILY_PAGES = 50;
+/** Families and price lists are read a page at a time; no project has as many. */
+const LIST_PAGES = 50;
+/** Of 100 prices each; a list with more is no list of special prices. */
+const PRICE_PAGES = 2000;
 
 const SEARCH_CHARS = 100;
 /** Productr's search finds a part of a code or SKU too: pages read for the exact one. */
@@ -209,6 +245,20 @@ export function createProductrClient(
     return { products: products as FoundProduct[], next: typeof next === 'string' ? next : undefined };
   }
 
+  /** The records of every page of a list. */
+  async function everyPage(path: string, name: string, pages: number): Promise<unknown[]> {
+    const all: unknown[] = [];
+    let after: string | undefined;
+    for (let page = 0; page < pages; page += 1) {
+      const { [name]: records, next } = await ask('GET', after === undefined ? path : `${path}?${new URLSearchParams({ after })}`);
+      if (!Array.isArray(records)) throw unreadable();
+      all.push(...(records as unknown[]));
+      if (typeof next !== 'string') return all;
+      after = next;
+    }
+    throw new ProductrError(`Productr did not come to an end of ${path}.`);
+  }
+
   async function heldVariant(productId: string, sku: string) {
     const { variants } = await ask('GET', `products/${productId}/variants?${new URLSearchParams({ search: sku })}`);
     if (!Array.isArray(variants)) throw unreadable();
@@ -240,7 +290,7 @@ export function createProductrClient(
     moveCategory: (id, to) => write('POST', `categories/${id}/move`, { ...to, position: 'last' }),
     async familyId(key) {
       let after: unknown;
-      for (let page = 0; page < FAMILY_PAGES; page += 1) {
+      for (let page = 0; page < LIST_PAGES; page += 1) {
         const { families, next } = await ask('GET', typeof after === 'string' ? `families?${new URLSearchParams({ after })}` : 'families');
         if (!Array.isArray(families)) throw unreadable();
         const found = (families as { id: string; key: string }[]).find((family) => family.key === key);
@@ -317,5 +367,11 @@ export function createProductrClient(
       if (typeof run.status !== 'string' || !Array.isArray(run.failures)) throw unreadable();
       return run as unknown as ImportRun;
     },
+    priceLists: async () => (await everyPage('price-lists', 'lists', LIST_PAGES)) as PriceList[],
+    pricesOf: async (priceListId) => (await everyPage(`price-lists/${priceListId}`, 'prices', PRICE_PAGES)) as ListedPrice[],
+    setPrice: ({ validTo, ...price }) => ask('PUT', 'prices', { ...price, ...(validTo !== null && { validTo }) }),
+    // Named in the address: Productr reads no body of a removal.
+    removePrice: ({ variantId, priceListId, amount }) =>
+      ask('DELETE', `prices?${new URLSearchParams({ variantId, priceListId, amount: String(amount) })}`),
   };
 }

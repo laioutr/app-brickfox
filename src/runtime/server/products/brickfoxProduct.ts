@@ -8,6 +8,9 @@ const PLAIN_ID_CHARS = 64;
 /** What Productr takes as a SKU or as the id of a linked variant. */
 const CODE_CHARS = 200;
 
+/** Whether Productr takes an id of brickfox as the one a variant is linked by. */
+export const isVariantId = (id: string) => id.trim() !== '' && id.length <= CODE_CHARS;
+
 /** What brickfox says of one attribute: its values by language, `''` for those without one. */
 export type Said = Map<string, string[]>;
 /** By `sameKey`. */
@@ -146,7 +149,7 @@ export function productOf(record: unknown): BrickfoxProduct | undefined {
   const variations = elementsOf(product.variations);
   const variants = variations.flatMap((variation): BrickfoxVariant[] => {
     const id = idOf(variation.externalId);
-    if (id.trim() === '' || id.length > CODE_CHARS) return [];
+    if (!isVariantId(id)) return [];
     const sku = textOf(variation.itemNumber);
     const own: Values = new Map();
     named.push(...sayNamed(own, variation));
