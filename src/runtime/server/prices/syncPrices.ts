@@ -1,6 +1,6 @@
 import { offersOf } from './brickfoxOffer';
 import { cellsOf, type Sale, type Unplaced } from './offerCells';
-import { importTree, nameTree } from './pricesPending';
+import { askForPrices, importTree, renameTree } from './pricesPending';
 import { salePrices } from './salePrices';
 import type { BrickfoxClient } from '../brickfox/client';
 import type { PriceList, ProductrClient } from '../productr/client';
@@ -31,16 +31,18 @@ export async function syncPrices(
     log.info('No prices or stock are taken over: the settings name no price list and no stock source');
     return done;
   }
+  // Asked for as the products' task does, so that a read longer than one run is gone on with by the next.
+  if (fullExport) await askForPrices(productr);
   const tree = await importTree(productr);
   if (!tree || tree.label.en === TREE_NAME.categoriesMissing || tree.label.en === TREE_NAME.productsMissing) {
     log.info('The prices and stock wait until the first products were taken over');
     return done;
   }
   const report = nameSome(log);
-  const unplaced: Unplaced = { currencies: new Set(), locations: new Set(), neverOutOfStock: 0 };
+  const unplaced: Unplaced = { currencies: new Set(), locations: new Set(), neverOutOfStock: 0, taxUnsaid: new Set() };
   const ignoredColumns = new Set<string>();
   const onSale = salePrices(productr);
-  let isPending = tree.label.en === TREE_NAME.pricesMissing;
+  const isPending = tree.label.en === TREE_NAME.pricesMissing;
 
   async function settle(variant: string, variantId: string, list: PriceList, sale: Sale | undefined) {
     try {
@@ -86,24 +88,32 @@ export async function syncPrices(
     for (const sale of sales) await settle(...sale);
   }
 
-  /** From here on brickfox knows where the full read stands. */
-  async function markStarted() {
-    if (isPending) await nameTree(productr, tree!, TREE_NAME.done);
-    isPending = false;
-  }
+  /** Variants that became new while the first page was read may have been passed over by it. */
+  const markStarted = () =>
+    renameTree(productr, ({ label, revision }) => {
+      if (label.en !== TREE_NAME.pricesMissing) return undefined;
+      return revision === tree.revision ? TREE_NAME.pricesReading : TREE_NAME.pricesAgain;
+    });
+  const markDone = () =>
+    renameTree(productr, ({ label }) => {
+      if (label.en === TREE_NAME.pricesReading) return TREE_NAME.done;
+      return label.en === TREE_NAME.pricesAgain ? TREE_NAME.pricesMissing : undefined;
+    });
 
-  let isAcknowledged = false;
-  for await (const records of changesOf(brickfox, 'price-stock/sync', { fullExport: fullExport || isPending, limit: PRODUCTS_PER_PAGE })) {
-    if (isAcknowledged) await markStarted();
-    await takePage(records);
-    isAcknowledged = true;
-  }
-  await markStarted();
+  const pages = changesOf(brickfox, 'price-stock/sync', {
+    fullExport: isPending,
+    limit: PRODUCTS_PER_PAGE,
+    ...(isPending && { onStarted: markStarted }),
+  });
+  for await (const records of pages) await takePage(records);
+  if (tree.label.en !== TREE_NAME.done) await markDone();
 
   const named = (names: Set<string>) => ({ count: names.size, names: [...names].slice(0, NAMED).join(', ') });
   if (unplaced.currencies.size > 0) log.warn('The settings name no price list for these currencies', named(unplaced.currencies));
   if (unplaced.locations.size > 0)
     log.warn('Productr has no stock source with the key of these warehouses of brickfox', named(unplaced.locations));
+  if (unplaced.taxUnsaid.size > 0)
+    log.warn('Prices went to these lists though brickfox or the list does not say whether they include tax', named(unplaced.taxUnsaid));
   if (unplaced.neverOutOfStock > 0)
     log.warn('Variants brickfox never lets run out are sold in Productr only as far as their quantity goes', {
       count: unplaced.neverOutOfStock,

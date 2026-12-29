@@ -9,6 +9,10 @@ export const TREE_NAME = {
   productsMissing: 'brickfox (products not imported yet)',
   /** Variants are new since the prices were read last: their next run asks for all of them. */
   pricesMissing: 'brickfox (prices not imported yet)',
+  /** The prices are being read from the beginning, over as many runs as it takes. */
+  pricesReading: 'brickfox (prices being imported)',
+  /** The same, and variants are new since it began: another read follows. */
+  pricesAgain: 'brickfox (prices being imported, more to come)',
   done: 'brickfox',
 } as const;
 

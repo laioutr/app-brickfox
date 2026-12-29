@@ -52,6 +52,9 @@ function productrWith({
   refuses = () => undefined as { problem: string; column: string } | undefined,
   refusesSale = false,
   givesUpAt = 0,
+  conflicts = 0,
+  outrun = 0,
+  onImport,
 }: {
   tree?: string | null;
   sources?: string[];
@@ -60,15 +63,44 @@ function productrWith({
   refusesSale?: boolean;
   /** The import that ends as failed, counted from 1. */
   givesUpAt?: number;
+  /** Price writes answered as changed meanwhile. */
+  conflicts?: number;
+  /** Times the tree was renamed just before the app does. */
+  outrun?: number;
+  onImport?: (rename: (to: string) => void) => void;
 } = {}) {
   const imports: Row[][] = [];
   const writes: unknown[] = [];
+  /** What the tree was named, in order. */
+  const names: string[] = [];
   const reads: string[] = [];
+  let revision = 1;
+  let name = tree;
+  /** The products' task naming the tree in between. */
+  const rename = (to: string) => {
+    name = to;
+    revision += 1;
+  };
   const fetcher = (async (url: string | URL | Request, { method = 'GET', body }: RequestInit = {}) => {
     const { pathname, searchParams, search } = new URL(String(url));
     const path = pathname.split('/v1/api/')[1]!;
     const [root, id, action] = path.split('/');
     if (method === 'PUT' || method === 'DELETE') {
+      if (root === 'categories') {
+        if (outrun > 0) {
+          outrun -= 1;
+          rename(TREE_NAME.pricesAgain);
+        }
+        const change = JSON.parse(String(body)) as { label: { en: string }; revision: number };
+        if (change.revision !== revision) return json(409, {});
+        rename(change.label.en);
+        names.push(change.label.en);
+        return json(200, { id, revision });
+      }
+      if (conflicts > 0) {
+        conflicts -= 1;
+        return json(409, {});
+      }
       if (refusesSale && root === 'prices') return json(400, { error: 'invalidRequest', field: 'amount' });
       writes.push(method === 'PUT' ? { path, body: JSON.parse(String(body)) as unknown } : { removed: Object.fromEntries(searchParams) });
       return json(200, { id: id ?? 'x', revision: 2 });
@@ -76,7 +108,7 @@ function productrWith({
     reads.push(`${path}${search}`);
     switch (root) {
       case 'categories':
-        return json(200, { trees: tree === null ? [] : [{ id: 'tree', key: 'brickfox', label: { en: tree }, revision: 1 }] });
+        return json(200, { trees: name === null ? [] : [{ id: 'tree', key: 'brickfox', label: { en: name }, revision }] });
       case 'file-columns':
         return json(200, { priceLists: [], sources: sources.map((key) => ({ key })), locales: ['de'] });
       case 'price-lists':
@@ -95,6 +127,7 @@ function productrWith({
       case 'imports': {
         if (action === 'start') return json(200, { id });
         imports.push(rowsIn(String(body)));
+        onImport?.(rename);
         return json(201, { id: 'run', total: imports.at(-1)!.length, file: { suggested: [] } });
       }
       default: {
@@ -113,7 +146,7 @@ function productrWith({
       }
     }
   }) as typeof fetch;
-  return { imports, writes, reads, client: createProductrClient('prt_x', { fetcher }) };
+  return { imports, writes, names, reads, client: createProductrClient('prt_x', { fetcher }) };
 }
 
 const LISTED = { productrPriceList: 'retail', productrSalePriceList: 'sale', productrRecommendedPriceList: 'rrp' };
@@ -176,6 +209,16 @@ describe('prices', () => {
     ]);
     expect(done.valuesLeftOut).toBe(3);
     expect(says('were left out')).toEqual({ variant: 'a', values: 'net price for the list retail' });
+  });
+
+  it('are without tax where the currency says so, and are told of where nothing does', async () => {
+    const inNet = price(10, { net: undefined, currency: { isoCode: 'EUR', net: true } });
+    const productr = productrWith();
+    const { says } = await run([[product(variation('a', [inNet]), variation('b', [price(5, { net: undefined })]))]], productr, {
+      productrPriceList: 'retail',
+    });
+    expect(productr.imports).toEqual([[{ variant_id: 'v-b', external_id: 'b', 'price:retail': '5.00' }]]);
+    expect(says('whether they include tax')).toEqual({ count: 1, names: 'retail' });
   });
 
   it('in a currency without a list are named once', async () => {
@@ -243,7 +286,7 @@ describe('a special price', () => {
     expect(productr.writes).toEqual([{ removed: { variantId: 'v-a', priceListId: 'id-sale', amount: '700' } }]);
   });
 
-  it('outside its period is none, and one whose period cannot be read changes nothing', async () => {
+  it('outside its period is none, nor is one whose period cannot be read', async () => {
     const productr = productrWith({ held: [listed('v-a', 700), listed('v-b', 700), listed('v-c', 700)] });
     const { says } = await run(
       [
@@ -258,7 +301,7 @@ describe('a special price', () => {
       productr
     );
     const removed = (variantId: string) => ({ removed: { variantId, priceListId: 'id-sale', amount: '700' } });
-    expect(productr.writes).toEqual([removed('v-a'), removed('v-b')]);
+    expect(productr.writes).toEqual([removed('v-a'), removed('v-b'), removed('v-c')]);
     expect(says('were left out')).toEqual({ variant: 'c', values: 'period of the special price' });
   });
 
@@ -270,6 +313,25 @@ describe('a special price', () => {
     expect(productr.reads.filter((path) => path.startsWith('price-lists/'))).toHaveLength(1);
   });
 
+  it('ends the one before when it cannot be placed', async () => {
+    const productr = productrWith({ held: ['a', 'b', 'c'].map((id) => listed(`v-${id}`, 700)) });
+    const variations = [
+      variation('a', [special({ net: true })]),
+      variation('b', [special(), price(12)]),
+      variation('c', [], [stock('lager-1', 1)]),
+    ];
+    await run([[product(...variations)]], productr);
+    const removed = (variantId: string) => ({ removed: { variantId, priceListId: 'id-sale', amount: '700' } });
+    expect(productr.writes).toEqual([removed('v-a'), removed('v-b'), removed('v-c')]);
+  });
+
+  it('is written over a change a person made meanwhile', async () => {
+    const productr = productrWith({ conflicts: 1 });
+    await run([[product(variation('a', [special()]))]], productr);
+    expect(productr.writes).toEqual([put()]);
+    expect(productr.reads.filter((path) => path.startsWith('price-lists/'))).toHaveLength(2);
+  });
+
   it('refused by Productr is reported and holds nothing up', async () => {
     const { done, says, reads } = await run([[product(variation('a', [special()]))]], productrWith({ refusesSale: true }));
     expect(says('refused a special price')).toEqual({ variant: 'a', list: 'sale', reason: 'amount' });
@@ -279,6 +341,30 @@ describe('a special price', () => {
 });
 
 describe('stock', () => {
+  it('that moved during the import is sent again, and acknowledges nothing while it keeps moving', async () => {
+    const sold = [product(variation('a', [], [stock('shop', 0)]), variation('b', [], [stock('shop', 0)]))];
+    let moves = 1;
+    const refuses = (row: Row) => (row.external_id === 'a' && (moves -= 1) >= 0 ? { problem: 'changed', column: 'stock:shop' } : undefined);
+    const productr = productrWith({ refuses });
+    const { done } = await run([sold], productr, {});
+    expect(productr.imports).toHaveLength(2);
+    expect(productr.imports[1]).toEqual(productr.imports[0]);
+    expect(done).toMatchObject({ refused: 0, valuesLeftOut: 0 });
+
+    moves = Infinity;
+    await expect(run([sold], productr, {})).rejects.toThrow('changed the same record');
+  });
+
+  it('keeps warehouses apart whose keys only resemble each other', async () => {
+    const productr = productrWith({ sources: ['L1-1', 'L11', 'main-a', 'MAIN_A', 'brickfox-7'] });
+    const stocks = [stock('L1-1', 5), stock('l1_1', 90), stock('L11', 9), stock('Main A', 80), stock('7', 3)];
+    const { says } = await run([[product(variation('a', [], stocks))]], productr, {});
+    expect(productr.imports[0]).toEqual([
+      { variant_id: 'v-a', external_id: 'a', 'stock:L1-1': '5', 'stock:L11': '9', 'stock:brickfox-7': '3' },
+    ]);
+    expect(says('no stock source with the key')).toEqual({ count: 2, names: 'l1_1, Main A' });
+  });
+
   it('goes to the source with the key of its warehouse, and a warehouse without one is named', async () => {
     const productr = productrWith();
     const stocks = [stock('LAGER_1', 12), stock('shop', 0), stock('outlet', 3), stock('倉庫', 4)];
@@ -309,26 +395,53 @@ describe('a run', () => {
   it('reads the changes alone once all were read, and everything when asked to', async () => {
     const productr = productrWith();
     expect((await run([page], productr)).reads).toEqual([EVERY, `${EVERY}&cursor=1`]);
+    expect(productr.names).toEqual([]);
     expect((await run([page], productr, LISTED, true)).reads[0]).toBe(`${EVERY}&fullExport=true`);
-    expect(productr.writes).toEqual([]);
+    expect(productr.names).toEqual([TREE_NAME.pricesMissing, TREE_NAME.pricesReading, TREE_NAME.done]);
   });
 
-  it('reads everything while variants are new, and marks it once a page is acknowledged', async () => {
+  it('reads everything while variants are new, and names the tree after how far it is', async () => {
     const productr = productrWith({ tree: TREE_NAME.pricesMissing });
     const { reads } = await run([page, page], productr);
     expect(reads).toEqual([`${EVERY}&fullExport=true`, `${EVERY}&cursor=1`, `${EVERY}&cursor=2`]);
-    expect(productr.writes).toEqual([{ path: 'categories/tree', body: { label: { en: 'brickfox', de: 'brickfox' }, revision: 1 } }]);
+    expect(productr.names).toEqual([TREE_NAME.pricesReading, TREE_NAME.done]);
   });
 
   it('that breaks off is gone on with, or begun again before its first page was acknowledged', async () => {
-    for (const [givesUpAt, writes] of [
-      [1, 0],
-      [2, 1],
+    for (const [givesUpAt, names] of [
+      [1, []],
+      [2, [TREE_NAME.pricesReading]],
     ] as const) {
       const productr = productrWith({ tree: TREE_NAME.pricesMissing, givesUpAt });
       await expect(run([page, page], productr)).rejects.toThrow('gave up an import');
-      expect(productr.writes).toHaveLength(writes);
+      expect(productr.names).toEqual(names);
     }
+    const productr = productrWith({ tree: TREE_NAME.pricesReading });
+    expect((await run([page], productr)).reads[0]).toBe(EVERY);
+    expect(productr.names).toEqual([TREE_NAME.done]);
+  });
+
+  it('of a channel without prices is through at once', async () => {
+    const productr = productrWith({ tree: TREE_NAME.pricesMissing });
+    await run([], productr);
+    expect(productr.names).toEqual([TREE_NAME.pricesReading, TREE_NAME.done]);
+  });
+
+  it('goes to its end before another begins for variants that became new meanwhile', async () => {
+    const again = productrWith({ tree: TREE_NAME.pricesAgain });
+    expect((await run([page], again)).reads[0]).toBe(EVERY);
+    expect(again.names).toEqual([TREE_NAME.pricesMissing]);
+
+    // Asked for while the first page, which passed the variant over, is imported.
+    const onImport = (rename: (to: string) => void) => rename(TREE_NAME.pricesMissing);
+    const first = productrWith({ tree: TREE_NAME.pricesMissing, onImport });
+    await run([page], first);
+    expect(first.names).toEqual([TREE_NAME.pricesAgain, TREE_NAME.pricesMissing]);
+
+    // Asked for in the very moment the read ends.
+    const last = productrWith({ tree: TREE_NAME.pricesReading, outrun: 1 });
+    await run([page], last);
+    expect(last.names).toEqual([TREE_NAME.pricesMissing]);
   });
 
   it('reads nothing of brickfox before the first products are there, or while there is no place for anything', async () => {

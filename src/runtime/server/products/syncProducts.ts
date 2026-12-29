@@ -9,7 +9,7 @@ import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
 import { TREE_NAME } from '../categories/treeName';
 import { nameSome } from '../nameSome';
-import { askForPrices, importTree, nameTree } from '../prices/pricesPending';
+import { askForPrices, importTree, renameTree } from '../prices/pricesPending';
 
 /** One import holds a page, and a page is acknowledged once its import is through. */
 const PRODUCTS_PER_PAGE = 100;
@@ -37,10 +37,19 @@ export async function syncProducts(
   {
     family,
     fullExport,
+    isRetry = false,
     mapProduct,
     signal,
     pollMs,
-  }: { family: RowsContext['family']; fullExport: boolean; mapProduct?: MapProduct; signal?: AbortSignal; pollMs?: number }
+  }: {
+    family: RowsContext['family'];
+    fullExport: boolean;
+    /** Whether an attempt of the same run broke off before. */
+    isRetry?: boolean;
+    mapProduct?: MapProduct;
+    signal?: AbortSignal;
+    pollMs?: number;
+  }
 ) {
   const done = {
     created: 0,
@@ -59,6 +68,7 @@ export async function syncProducts(
     return done;
   }
   const { root, keys: categories } = opened;
+  let isRepeated = isRetry;
   const context: RowsContext = { family, categories, languages: (await productr.fileColumns()).locales };
   const withoutAttribute = new Set<string>();
   const ignoredColumns = new Set<string>();
@@ -133,9 +143,6 @@ export async function syncProducts(
       const ready = await preparedOf(record, product, await known.held(product));
       if (ready) prepared.push(ready);
     }
-    const hasNew = prepared.some(({ rows }) => rows.some((row) => !known.isLinked({ externalId: row.external_id ?? '' })));
-    // Before as well, since a run that breaks off in between finds them linked the next time.
-    if (hasNew) await askForPrices(productr);
     const imported = await importProducts(productr, prepared, {
       report,
       signal,
@@ -147,8 +154,13 @@ export async function syncProducts(
         const familyId = id && (await productr.familyIdOf(id));
         return familyId ? attributesOfFamily(`id ${familyId}`, async () => familyId) : undefined;
       },
+    }).finally(async () => {
+      // What Productr refused is no longer among the rows.
+      const hasNew = prepared.some(({ rows }) => rows.some((row) => !known.isLinked({ externalId: row.external_id ?? '' })));
+      // After a failure too: the page comes again with its variants linked already.
+      if (hasNew || isRepeated) await askForPrices(productr);
+      isRepeated = false;
     });
-    if (hasNew) await askForPrices(productr);
     for (const column of imported.ignored) ignoredColumns.add(column);
     done.created += imported.created;
     done.changed += imported.changed;
@@ -159,17 +171,16 @@ export async function syncProducts(
   /** From here on brickfox knows where the first import stands, so a run that breaks off is gone on with. */
   async function markStarted() {
     if (!isFirst) return;
-    await nameTree(productr, root, TREE_NAME.pricesMissing);
+    await renameTree(productr, () => TREE_NAME.pricesMissing);
     isFirst = false;
   }
 
-  let isAcknowledged = false;
-  for await (const records of changesOf(brickfox, 'products/sync', { fullExport: fullExport || isFirst, limit: PRODUCTS_PER_PAGE })) {
-    if (isAcknowledged) await markStarted();
-    await takePage(records);
-    isAcknowledged = true;
-  }
-  await markStarted();
+  const pages = changesOf(brickfox, 'products/sync', {
+    fullExport: fullExport || isFirst,
+    limit: PRODUCTS_PER_PAGE,
+    onStarted: markStarted,
+  });
+  for await (const records of pages) await takePage(records);
   if (done.withoutId > 0) log.warn('Products or variants without an id Productr takes were left out', { count: done.withoutId });
   if (withoutAttribute.size > 0) {
     log.warn('The family has no attribute with the key of these attributes and options of brickfox', {

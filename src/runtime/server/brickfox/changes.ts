@@ -10,9 +10,13 @@ const SMALLER_PAGES = [25, 5];
 /**
  * The changes of one of brickfox's lists, a page at a time. brickfox counts a page as collected only once the next one is
  * asked for, so a page whose handling throws is handed out again by the next run; the last page is acknowledged by one
- * more read. `fullExport` starts from the beginning.
+ * more read. `fullExport` starts from the beginning; from `onStarted` on brickfox knows where that read stands.
  */
-export async function* changesOf(brickfox: BrickfoxClient, list: string, { fullExport, limit }: { fullExport: boolean; limit?: number }) {
+export async function* changesOf(
+  brickfox: BrickfoxClient,
+  list: string,
+  { fullExport, limit, onStarted }: { fullExport: boolean; limit?: number; onStarted?: () => Promise<void> }
+) {
   const limits = limit ? [limit, ...SMALLER_PAGES] : [undefined];
   let position: Record<string, string> = fullExport ? { fullExport: 'true' } : {};
 
@@ -29,13 +33,20 @@ export async function* changesOf(brickfox: BrickfoxClient, list: string, { fullE
     }
   }
 
+  let isStarted = false;
+  async function started() {
+    if (!isStarted) await onStarted?.();
+    isStarted = true;
+  }
+
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const { elements, nextCursor, hasMore } = await read();
     if (!Array.isArray(elements) || typeof nextCursor !== 'string' || nextCursor === '') {
       throw new BrickfoxError('brickfox gave an answer that cannot be read.');
     }
+    if (page > 0) await started();
     if (elements.length > 0) yield elements as unknown[];
-    else if (hasMore !== true) return;
+    else if (hasMore !== true) return started();
     position = { cursor: nextCursor };
   }
   throw new BrickfoxError(`brickfox did not come to an end of ${list}.`);

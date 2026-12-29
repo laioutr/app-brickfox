@@ -51,7 +51,7 @@ export function offersOf(record: unknown): { externalId: string; variants: Varia
       prices: elementsOf(variation.prices).map((price) => ({
         currency: currencyOf(price.currency),
         amount: numberOf(price.price),
-        net: typeof price.net === 'boolean' ? price.net : undefined,
+        net: [price.net, objectOf(price.currency).net].find((net) => typeof net === 'boolean'),
         recommended: numberOf(price.recommendedRetailPrice),
         special: numberOf(price.specialPrice),
         specialStart: textOf(price.specialPriceStart),

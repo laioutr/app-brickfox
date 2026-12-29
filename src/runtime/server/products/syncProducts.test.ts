@@ -195,15 +195,15 @@ function productrWith({
   return { imports, writes, starts, addresses, client: createProductrClient('prt_x', { fetcher }) };
 }
 
-type Options = { fullExport?: boolean; mapProduct?: MapProduct; familyVariant?: string };
+type Options = { fullExport?: boolean; isRetry?: boolean; mapProduct?: MapProduct; familyVariant?: string };
 async function run(
   brickfox: ReturnType<typeof brickfoxWith>,
   productr: ReturnType<typeof productrWith>,
-  { fullExport = false, mapProduct, familyVariant }: Options = {}
+  { fullExport = false, isRetry, mapProduct, familyVariant }: Options = {}
 ) {
   const log = logger();
   const family = await readFamily(productr.client, 'default', familyVariant);
-  const done = await syncProducts(brickfox.client, productr.client, log as never, { family, fullExport, mapProduct, pollMs: 0 });
+  const done = await syncProducts(brickfox.client, productr.client, log as never, { family, fullExport, isRetry, mapProduct, pollMs: 0 });
   return { done, log: log.lines, says: (text: string) => log.lines.find(({ message }) => message.includes(text))?.fields };
 }
 
@@ -641,13 +641,28 @@ describe('a run', () => {
     for (const tree of [TREE_NAME.done, TREE_NAME.pricesMissing]) {
       const productr = productrWith({ tree });
       await run(brickfoxWith([product('1')]), productr);
-      // Before its import and after it: a run of the prices in between has not found the variant yet.
-      expect(productr.writes).toEqual([asked, asked]);
+      expect(productr.writes).toEqual([asked]);
     }
+    const reading = productrWith({ tree: TREE_NAME.pricesReading });
+    await run(brickfoxWith([product('1')]), reading);
+    expect(reading.writes).toMatchObject([{ body: { label: { en: TREE_NAME.pricesAgain } } }]);
+
+    // The import breaks off after it linked the variant of another product.
+    const broken = productrWith({ refuses: (row) => (row.external_id === '2-1' ? { problem: 'changed', column: 'brand' } : undefined) });
+    await expect(run(brickfoxWith([product('1'), product('2')]), broken)).rejects.toThrow('changed the same record');
+    expect(broken.writes).toEqual([asked]);
+
+    const refused = productrWith({ refuses: () => ({ problem: 'identifiersDisagree', column: 'sku' }) });
+    await run(brickfoxWith([product('1')]), refused);
+    expect(refused.writes).toEqual([]);
+
     const held = [{ id: 'p1', code: 'brickfox-1-product', variants: [{ id: 'v1', sku: 'SKU-1-1', externalId: '1-1' }] }];
-    const productr = productrWith({ held });
-    await run(brickfoxWith([product('1')]), productr);
-    expect(productr.writes).toEqual([]);
+    const known = productrWith({ held });
+    await run(brickfoxWith([product('1')]), known);
+    expect(known.writes).toEqual([]);
+    // The attempt before may have linked them and broken off.
+    await run(brickfoxWith([product('1')]), known, { isRetry: true });
+    expect(known.writes).toEqual([asked]);
   });
 
   it('acknowledges no page whose import Productr gave up, and leaves the first import open', async () => {

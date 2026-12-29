@@ -1,4 +1,5 @@
 import { setTimeout } from 'node:timers/promises';
+import { ProductrConflict } from './productrConflict';
 import { ProductrError } from './productrError';
 import { ProductrRefusal } from './productrRefusal';
 
@@ -218,7 +219,7 @@ export function createProductrClient(
     const { status, text } = answer;
     if (status === 401) throw new ProductrError('Productr refused the token: it is wrong, revoked or expired. Issue a new one.');
     if (status === 403) throw new ProductrError('The Productr token lacks a scope this app needs.');
-    if (status === 409) throw new ProductrError('Someone changed the same record in Productr meanwhile. The next run takes it over.');
+    if (status === 409 || (status === 404 && method === 'DELETE')) throw new ProductrConflict();
     let read: Record<string, unknown>;
     try {
       read = Object(JSON.parse(text)) as Record<string, unknown>;

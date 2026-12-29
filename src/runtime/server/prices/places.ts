@@ -1,7 +1,7 @@
 import type { FileColumns, PriceList, ProductrClient } from '../productr/client';
 import type { BrickfoxSettings } from '../settings';
+import { slugged } from '../brickfox/values';
 import { ProductrError } from '../productr/productrError';
-import { sameKey } from '../products/familyModel';
 
 /** The source every project has. */
 const DEFAULT_SOURCE = 'default';
@@ -15,6 +15,8 @@ export interface Places {
   recommended: ListsByCurrency;
   /** The source of a warehouse, by brickfox's id of it. */
   sourceOf: (location: string) => string | undefined;
+  /** Whether the settings have every warehouse added up in one source. */
+  isSummed: boolean;
   /** Whether anything can be placed at all. */
   isAny: boolean;
 }
@@ -52,8 +54,16 @@ function sourceFinder(sources: FileColumns['sources'], all: string) {
       throw new ProductrError(`Productr has no stock source with the key ${all}, which the setting Stock source names.`);
     return () => all;
   }
-  const bySameKey = new Map(sources.map(({ key }) => [sameKey(key), key]));
-  return (location: string) => sources.find(({ key }) => key === location)?.key ?? bySameKey.get(sameKey(location));
+  /** Case and the kind of separator do not count, as long as they leave one source. */
+  const loosely = (name: string) => {
+    const found = sources.filter(({ key }) => slugged(key) === slugged(name));
+    return found.length === 1 ? found[0]!.key : undefined;
+  };
+  // Productr's keys start with a letter, brickfox's ids may be numbers.
+  return (location: string) =>
+    slugged(location) === '' ? undefined : (
+      (sources.find(({ key }) => key === location)?.key ?? loosely(location) ?? loosely(`brickfox-${location}`))
+    );
 }
 
 /** The lists and sources of the settings, or a failure that says which is wrong. */
@@ -72,6 +82,7 @@ export async function readPlaces(productr: ProductrClient, settings: BrickfoxSet
     sale: listsOf('sale', keys.sale, lists),
     recommended: listsOf('recommended', keys.recommended, lists),
     sourceOf: sourceFinder(sources, all),
+    isSummed: all !== '',
     isAny: isPriced || all !== '' || sources.some(({ key }) => key !== DEFAULT_SOURCE),
   };
 }

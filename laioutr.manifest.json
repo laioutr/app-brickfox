@@ -100,7 +100,7 @@
             "name": "productrStockSource",
             "type": "text",
             "label": "Stock source",
-            "description": "The key of one stock source, such as default, that gets the stock of all warehouses added up. While it is empty, each warehouse goes to the source whose key is brickfox's id of the warehouse, and one without such a source is left out."
+            "description": "The key of one stock source, such as default, that gets the stock of all warehouses added up. While it is empty, each warehouse goes to the source whose key is brickfox's id of the warehouse, and one without such a source is left out. The app does not send orders to brickfox yet, so do not sell by this stock before they reach it."
           }
         ]
       }

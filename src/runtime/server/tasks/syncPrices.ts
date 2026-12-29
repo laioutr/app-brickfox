@@ -24,7 +24,8 @@ export default defineBrickfox.task({
     const { brickfox, productr } = clientsOf(settings, { signal: ctx.signal });
     const done = await syncPrices(brickfox, productr, ctx.log, {
       places: await readPlaces(productr, settings),
-      fullExport: fullExport ?? isWeeklyPriceExport(new Date()),
+      // Asked for once: a retry goes on where the attempt before broke off.
+      fullExport: ctx.attempt === 1 && (fullExport ?? isWeeklyPriceExport(new Date())),
       signal: ctx.signal,
     });
     ctx.log.info('Prices and stock taken over', done);

@@ -2,6 +2,7 @@ import { sameKey } from './familyModel';
 import { filesOf, importRows } from './importFile';
 import type { ProductrClient } from '../productr/client';
 import type { ProductRow } from './productRows';
+import { ProductrConflict } from '../productr/productrConflict';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
 /**
@@ -33,6 +34,9 @@ const UNREADABLE =
   /(?:^|: )(?:unreadable|controlCharacter|encoding|tooLarge|tooManyRows|tooManyColumns|columnTwice|empty|mapping|wholeAndByLanguage|noIdentifier)$/;
 /** Problems of one row, whose value may be right in another. */
 const OF_ONE_ROW = new Set(['axisChanged', 'rowsDisagree']);
+/** The record moved while Productr imported the row, by an order that was shipped for one. Nothing is wrong with the value. */
+const PASSING = 'changed';
+const PASSING_ROUNDS = 5;
 
 /**
  * Imports products and mends what Productr refuses: it writes a row whole or not at all, so one value it does not take
@@ -79,6 +83,7 @@ export async function importProducts(productr: ProductrClient, products: readonl
 
   async function send(file: PreparedProduct[]) {
     let left = file;
+    let passing = 0;
     for (let round = 1; left.length > 0; round += 1) {
       const lines = left.flatMap((product) => product.rows.map((row) => ({ product, row })));
       const { run, ignored } = await importRows(
@@ -98,11 +103,18 @@ export async function importProducts(productr: ProductrClient, products: readonl
         // Productr may name several problems of one row; the next round tells of one that is left.
         if (!line || named.has(number)) continue;
         named.add(number);
+        if (problem === PASSING) {
+          isMended = true;
+          failed.add(line.product);
+          continue;
+        }
         if (round < ROUNDS && (await mend(line.product, line.row, problem, column))) {
           isMended = true;
           failed.add(line.product);
         } else refuse(line.product, line.row, problem, column);
       }
+      // The page is not acknowledged then, so nothing is lost.
+      if (run.failures.some(({ problem }) => problem === PASSING) && (passing += 1) > PASSING_ROUNDS) throw new ProductrConflict();
       const unnamed = run.failed - named.size;
       if (unnamed > 0 && (round >= ROUNDS || named.size === 0)) {
         done.refused += unnamed;

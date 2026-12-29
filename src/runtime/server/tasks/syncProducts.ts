@@ -27,6 +27,7 @@ export default defineBrickfox.task({
     const done = await syncProducts(brickfox, productr, ctx.log, {
       family: await readFamily(productr, settings.productrFamily, settings.productrFamilyVariant || undefined),
       fullExport: fullExport ?? isWeeklyProductExport(new Date()),
+      isRetry: ctx.attempt > 1,
       mapProduct: (context) => hooks.callHook('brickfox:product', context),
       signal: ctx.signal,
     });

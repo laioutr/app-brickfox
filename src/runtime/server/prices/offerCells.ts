@@ -24,6 +24,8 @@ export interface Unplaced {
   locations: Set<string>;
   /** Variants brickfox sells without counting them. */
   neverOutOfStock: number;
+  /** Price lists whose prices were taken though brickfox or the list does not say whether tax is in them. */
+  taxUnsaid: Set<string>;
 }
 
 type Read<T> = { value: T } | { problem: string };
@@ -50,13 +52,18 @@ function saleOf(price: BrickfoxPrice, list: PriceList, now: Date): Read<Sale | u
 /** What a variant's prices and stock are in Productr. */
 export function cellsOf({ prices, stocks }: VariantOffer, places: Places, unplaced: Unplaced, now: Date): OfferCells {
   const cells: OfferCells['cells'] = {};
-  const sales: OfferCells['sales'] = [];
+  /** A special price that cannot be placed ends the one before, which would be charged for good. */
+  const sales = new Map([...places.sale.values()].map((list) => [list, undefined as Sale | undefined]));
   const unfit: string[] = [];
 
   /** The list for a price; none where the list's prices are with tax and this one is without, or the other way round. */
   function listIn(lists: Places['regular'], { currency, net }: BrickfoxPrice): PriceList | undefined {
     const list = lists.get(currency);
-    if (!list || net === undefined || list.taxIncluded === null || list.taxIncluded !== net) return list;
+    if (!list || (net !== undefined && list.taxIncluded === !net)) return list;
+    if (net === undefined || list.taxIncluded === null) {
+      unplaced.taxUnsaid.add(list.key);
+      return list;
+    }
     unfit.push(`${net ? 'net' : 'gross'} price for the list ${list.key}`);
     return undefined;
   }
@@ -84,18 +91,21 @@ export function cellsOf({ prices, stocks }: VariantOffer, places: Places, unplac
     if (!saleList) continue;
     const sale = saleOf(price, saleList, now);
     if ('problem' in sale) unfit.push(sale.problem);
-    else sales.push({ list: saleList, sale: sale.value });
+    else sales.set(saleList, sale.value);
   }
 
   const quantities = new Map<string, number>();
   for (const { location, quantity } of stocks) {
     const source = places.sourceOf(location);
-    if (source === undefined) unplaced.locations.add(location || '?');
+    // A warehouse that only resembles the source's key is another one while the exact one is there too.
+    const isOther = !places.isSummed && location !== source && stocks.some((one) => one.location === source);
+    if (source === undefined || isOther) unplaced.locations.add(location || '?');
+    // The rest still counts: rather too little is sold than an older, larger quantity.
     else if (quantity === undefined || !Number.isSafeInteger(quantity)) unfit.push('quantity');
     else quantities.set(source, (quantities.get(source) ?? 0) + quantity);
   }
   for (const [source, quantity] of quantities) cells[`stock:${source}`] = String(quantity);
   if (stocks.some(({ neverOutOfStock }) => neverOutOfStock)) unplaced.neverOutOfStock += 1;
 
-  return { cells, sales, unfit: [...new Set(unfit)] };
+  return { cells, sales: [...sales].map(([list, sale]) => ({ list, sale })), unfit: [...new Set(unfit)] };
 }

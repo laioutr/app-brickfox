@@ -53,7 +53,7 @@ There is no service, database or admin of its own.
   a run brings both, the full one on Sunday at the latest.
 - Until the first import is through, the tree is called "brickfox (first import not finished)" and every run reads
   everything; then "brickfox (products not imported yet)" until the first products are in, and "brickfox (prices not imported
-  yet)" whenever variants are new since the prices were read. The app reads the name to know where it stands: do not rename
+  yet)" or "brickfox (prices being imported)" whenever all prices are read, as after new variants. The app reads the name to know where it stands: do not rename
   the tree.
 - **Known limit:** Productr hands out at most 200 KB of a tree at once, and the app fills 160 KB of it: about 400 categories without descriptions, far fewer
   with long ones. The task stops before the tree grows past that, says so, and takes nothing further.
@@ -91,7 +91,8 @@ There is no service, database or admin of its own.
   full read of Sunday is started once, at 03:03 UTC; a run still going on then takes its place. A run names the first 50 problems and counts them all.
 - Images are not brought yet.
 - **New variants have all prices and stock read again** by the next run of `sync-prices`, because brickfox hands each out once
-  and perhaps before Productr has the variant.
+  and perhaps before Productr has the variant. A read that is going on is finished first. Until it is through, changed prices
+  and stock wait for their place in it: in a large catalogue that is longer than five minutes.
 
 #### A mapping of your own
 
@@ -119,12 +120,18 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
 - **Prices go to the lists the settings name**, one list a currency: brickfox's price to a regular list, its special price to
   a sale list, its recommended retail price to a recommended one. The task stops and says so when a list is missing or of
   another kind.
-- A price without tax is left out of a list whose prices are with tax, and the other way round; so is a price of 0, and one
-  of two prices in the same currency. Each is reported.
+- A price without tax is left out of a list whose prices are with tax, and the other way round; so is a price of 0, and
+  so are both of two prices in the same currency. Each is reported. Set in Productr whether a list includes tax: where neither
+  the list nor brickfox says it, the price is taken and the log names the list.
 - **A special price is set with its end and removed once brickfox no longer sends it.** Only prices written by a connected
-  system are removed; one a person set there stays until brickfox has a special price for the variant.
-- **Stock goes to the source whose key is brickfox's id of the warehouse**; case, spaces, `-` and `_` do not count. The log
-  names the warehouses without one. With a stock source in the settings, all warehouses are added up there instead.
+  system are removed; one a person set there stays until brickfox has a special price for the variant. One that cannot be
+  placed, for its tax, its period or an amount of 0, ends the one before.
+- **Stock goes to the source whose key is brickfox's id of the warehouse**; case does not count, nor
+  whether it is written with a space, `-` or `_`. A key starts with a letter in Productr: for the warehouse `7` name the source
+  `brickfox-7`. The log names the warehouses without one. With a stock source in the settings, all warehouses are added up there instead.
+- **Do not sell by this stock before the orders reach brickfox.** The app does not send them yet, so brickfox's quantity does
+  not know what the storefront sold, and writes over what Productr took off for it.
+- An end a person set on a regular or recommended price in Productr stays when brickfox changes the price: remove it there.
 - **The last write counts**: a price or quantity a person set in Productr is overwritten with the next change in brickfox, or
   on Sunday.
 - A price emptied in brickfox stays in Productr, and so does the stock of a warehouse brickfox no longer names for a variant:
