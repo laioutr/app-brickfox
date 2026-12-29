@@ -36,15 +36,12 @@ export interface ProductReport {
   message: string;
 }
 
-/** Reports brickfox takes in one call. */
-const REPORTS_PER_CALL = 500;
-
 export interface BrickfoxClient {
   /** Reads one of the sales channel's lists, such as `orderstatus`. */
   get(list: string, query?: Record<string, string>): Promise<Record<string, unknown>>;
   /** Hands over one order. The same number again is a duplicate, so it is safe after a lost answer. */
   sendOrder(order: object): Promise<OrderOutcome>;
-  /** Shows in brickfox's log of each order what became of its status. */
+  /** Shows in brickfox's log of each order what became of its status. At most 500 in a call, as below. */
   reportStatus(reports: readonly StatusReport[]): Promise<void>;
   /** Shows at each product and variant in brickfox what became of it. */
   reportProducts(reports: readonly ProductReport[]): Promise<void>;
@@ -150,10 +147,10 @@ export function createBrickfoxClient(
   }
 
   async function sendReports(path: string, reports: readonly object[]) {
-    for (let at = 0; at < reports.length; at += REPORTS_PER_CALL) {
-      const answer = await asSignedIn('POST', path, { elements: reports.slice(at, at + REPORTS_PER_CALL) });
-      if (answer.status !== 200 && answer.status !== 202) throw refusalOf(answer);
-    }
+    const answer = await asSignedIn('POST', path, { elements: reports });
+    // It names the place and the field, by which the fault is found.
+    if (answer.status === 400) throw new BrickfoxError(`brickfox refused reports: ${String(answer.body.message).slice(0, 200)}`);
+    if (answer.status !== 200 && answer.status !== 202) throw refusalOf(answer);
   }
 
   return {

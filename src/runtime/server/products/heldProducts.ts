@@ -1,4 +1,6 @@
+import { isVariantId } from './brickfoxProduct';
 import { type HeldProduct, isGtin } from './productRows';
+import type { ProductReport } from '../brickfox/client';
 import type { ProductrClient } from '../productr/client';
 import type { BrickfoxProduct, BrickfoxVariant } from './brickfoxProduct';
 import type { ProductReports } from './productReports';
@@ -17,12 +19,17 @@ export async function heldProducts(
   reports: ProductReports
 ) {
   const variants = products.flatMap((product) => product.variants);
-  const linked = await productr.linkedVariants([...new Set(variants.map(({ externalId }) => externalId))]);
+  const gone = products.filter(({ deleted, externalId }) => deleted && isVariantId(externalId));
+  const linked = await productr.linkedVariants([...new Set([...variants, ...gone].map(({ externalId }) => externalId))]);
   const skus = await productr.heldSkus([...new Set(variants.map(({ sku }) => sku).filter(Boolean))]);
   const isLinked = ({ externalId }: Pick<BrickfoxVariant, 'externalId'>) => linked.has(externalId);
   let refused = 0;
 
-  async function attempt(product: BrickfoxProduct, write: () => Promise<unknown>): Promise<boolean> {
+  async function attempt(
+    product: BrickfoxProduct,
+    write: () => Promise<unknown>,
+    [action, id]: [ProductReport['action'], string] = ['productExport', product.externalId]
+  ): Promise<boolean> {
     try {
       await write();
       return true;
@@ -30,7 +37,7 @@ export async function heldProducts(
       if (!(error instanceof ProductrRefusal)) throw error;
       refused += 1;
       report('Productr refused a change of a product', { product: product.externalId, reason: error.reason });
-      reports.problem('productExport', product.externalId, 'warning', 'change-refused', `Productr refused a change: ${error.reason}.`);
+      reports.problem(action, id, 'warning', 'change-refused', `Productr refused a change: ${error.reason}.`);
       return false;
     }
   }
@@ -62,7 +69,8 @@ export async function heldProducts(
         continue;
       }
       const gtin = isGtin(ean) && ean !== current.gtin ? ean : undefined;
-      await attempt(product, () => productr.correctVariant(current.id, { sku, ...(gtin && { gtin }), revision: current.revision }));
+      const write = () => productr.correctVariant(current.id, { sku, ...(gtin && { gtin }), revision: current.revision });
+      await attempt(product, write, ['variationExport', externalId]);
     }
   }
 
@@ -83,6 +91,10 @@ export async function heldProducts(
       const changed = here.filter(
         (variant) => isLinked(variant) && variant.sku !== '' && !variant.sku.includes(',') && !skus.has(variant.sku)
       );
+      for (const { externalId, sku, hasLongSku } of here.filter(isLinked)) {
+        if (hasLongSku || sku.includes(','))
+          reports.problem('variationExport', externalId, 'warning', 'sku-not-changed', 'Its SKU is too long or has a comma.');
+      }
       const added = here.filter((variant) => variant.active && !known.has(variant));
       if (changed.length === 0 && added.length === 0) return held;
       const id = await idOf(product);
@@ -98,7 +110,8 @@ export async function heldProducts(
       const found = await productr.productByCode(product.code);
       if (found) {
         const isOff = !found.enabled || (await attempt(product, () => productr.setEnabled(found.id, false)));
-        if (isOff && product.deleted) reports.deleted(product.externalId);
+        // brickfox takes the word on a product as one on a variant of the same id, which may be on sale in another product.
+        if (isOff && product.deleted && !linked.has(product.externalId)) reports.deleted(product.externalId);
         return isOff && found.enabled;
       }
       report('A product gone from brickfox was not found by its code: if Productr has it, switch it off there', {

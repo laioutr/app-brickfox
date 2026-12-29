@@ -9,6 +9,7 @@ import { createBrickfoxClient } from '../brickfox/client';
 import { categoryKeyOf } from '../categories/categoryKey';
 import { TREE_NAME } from '../categories/treeName';
 import { createProductrClient } from '../productr/client';
+import { ProductrRefusal } from '../productr/productrRefusal';
 
 const inGerman = (texts: object) => ({ elements: [{ ...texts, language: { shortIsoCode: 'DE' } }] });
 const variation = (id: string, more: object = {}) => ({ externalId: id, itemNumber: `SKU-${id}`, status: true, ...more });
@@ -257,7 +258,8 @@ describe('a product new to Productr', () => {
     const { done, says } = await run(brickfoxWith([record]), productr);
     expect(productr.imports[0]![0]).toMatchObject({ sku: 'SKU-1-1', 'name.de': 'Produkt 1' });
     expect(productr.imports[0]![0]).not.toHaveProperty('gtin');
-    expect(says('do not fit')).toEqual({ product: '1', attributes: 'weight, ean' });
+    expect(says('do not fit')).toEqual({ product: '1', attributes: 'weight' });
+    expect(says('SKU or an EAN')).toEqual({ variant: '1-1', code: 'ean' });
     expect(done.valuesLeftOut).toBe(2);
   });
 
@@ -519,7 +521,7 @@ describe('codes Productr could not be asked for', () => {
     const productr = productrWith();
     const elements = [variation(' '), variation('x'.repeat(201)), variation('ok', { itemNumber: 'S'.repeat(201) })];
     const { done, says } = await run(brickfoxWith([product('1', { variations: { elements } }), { status: true }]), productr);
-    expect(says('do not fit')).toEqual({ product: '1', attributes: 'sku' });
+    expect(says('SKU or an EAN')).toMatchObject({ code: 'sku' });
     expect(productr.imports).toHaveLength(1);
     expect(productr.imports[0]!.map(({ external_id: id, sku }) => [id, sku])).toEqual([['ok', undefined]]);
     expect(done.withoutId).toBe(3);
@@ -714,7 +716,10 @@ describe('what brickfox is told', () => {
     action,
     externalEntityId: id,
     salesChannelEntityId: id,
-    message: 'Taken over into Productr',
+    message:
+      action === 'productExport' ? 'Taken over into Productr' : (
+        'Taken over into Productr. A changed SKU or EAN may have to be corrected there'
+      ),
   });
   const told = async (pages: object[][], options: Parameters<typeof productrWith>[0] = {}, more: Options = {}) => {
     const brickfox = brickfoxWith(...pages);
@@ -744,7 +749,12 @@ describe('what brickfox is told', () => {
     // A value left out beside it is no longer what matters.
     const attributes = { elements: [{ code: 'washable', values: { elements: [{ value: 'vielleicht' }] } }] };
     expect(await told([[product('1', { attributes })]], { refuses })).toContainEqual(
-      expect.objectContaining({ externalEntityId: '1', type: 'consequentialError', code: 'variants-refused' })
+      expect.objectContaining({
+        externalEntityId: '1',
+        type: 'consequentialError',
+        code: 'variants-refused',
+        message: 'Productr refused every variant that was sent of it. Left out: washable.',
+      })
     );
 
     const elements = [variation('1-1'), variation('1-2')];
@@ -770,7 +780,9 @@ describe('what brickfox is told', () => {
   });
 
   it('is nothing of a product Productr did not say enough of', async () => {
-    const page = Array.from({ length: 3 }, (_, at) => product(String(at)));
+    const attributes = { elements: [{ code: 'washable', values: { elements: [{ value: 'vielleicht' }] } }] };
+    const elements = [variation('9-1', { ean: '4006381333932' })];
+    const page = [product('1'), product('2', { attributes }), product('9', { variations: { elements } })];
     const productr = productrWith();
     const importRun = async () => ({ status: 'done' as const, created: 0, changed: 0, unchanged: 0, failed: 3, failures: [] });
     const brickfox = brickfoxWith(page);
@@ -822,6 +834,66 @@ describe('what brickfox is told', () => {
     ]);
   });
 
+  it('is no deletion where the switching off was refused, or a variant Productr holds has the same id', async () => {
+    const held = [
+      { id: 'p1', code: 'brickfox-1-product', variants: [] },
+      { id: 'p9', code: 'other', variants: [{ id: 'v1', sku: 'x', externalId: '1' }] },
+    ];
+    expect(await told([[{ externalId: '1', deleted: true }]], { held })).toEqual([]);
+
+    const productr = productrWith({ held: held.slice(0, 1) });
+    const setEnabled = async () => {
+      throw new ProductrRefusal('locked');
+    };
+    const brickfox = brickfoxWith([{ externalId: '1', deleted: true }]);
+    await run(brickfox, { ...productr, client: { ...productr.client, setEnabled } });
+    expect(brickfox.reports[0]!.elements).toEqual([
+      expect.objectContaining({ type: 'warning', externalEntityId: '1', code: 'change-refused' }),
+    ]);
+  });
+
+  it('is at the variant what is about the variant', async () => {
+    const refuses = (row: Row) => (row.gtin ? { problem: 'identifiersDisagree', column: 'sku' } : undefined);
+    const elements = [variation('1-1', { ean: '4006381333932' }), variation('1-2', { ean: '4006381333931' }), variation('1-3')];
+    const reports = await told([[product('1', { variations: { elements } })]], { refuses });
+    expect(reports.map(({ type, externalEntityId, message }) => [type, externalEntityId, message])).toEqual([
+      ['warning', '1-1', 'Left out: ean.'],
+      ['warning', '1-2', 'Left out: gtin (identifiersDisagree).'],
+      ['info', '1-3', expect.anything()],
+      ['info', '1', 'Taken over into Productr'],
+    ]);
+
+    const held = [{ id: 'p1', code: 'brickfox-1-product', variants: [{ id: 'v1', sku: 'OLD', externalId: '1-1' }] }];
+    for (const itemNumber of ['A,B', 'x'.repeat(201)]) {
+      const [changed] = await told([[product('1', { variations: { elements: [variation('1-1', { itemNumber })] } })]], { held });
+      expect(changed).toMatchObject({ type: 'warning', externalEntityId: '1-1', code: 'sku-not-changed' });
+    }
+    const productr = productrWith({ held });
+    const correctVariant = async () => {
+      throw new ProductrRefusal('taken');
+    };
+    const brickfox = brickfoxWith([product('1')]);
+    await run(brickfox, { ...productr, client: { ...productr.client, correctVariant } });
+    expect(brickfox.reports[0]!.elements[0]).toMatchObject({ externalEntityId: '1-1', code: 'change-refused' });
+  });
+
+  it('names only ids brickfox sent, and says when those of the variants cannot be used', async () => {
+    const mapProduct: MapProduct = ({ rows }) => {
+      rows[0]!.external_id = 'erp-9';
+    };
+    expect((await told([[product('1')]], {}, { mapProduct })).map(({ externalEntityId }) => externalEntityId)).toEqual(['1']);
+    const elements = [variation('x'.repeat(201))];
+    expect(await told([[product('1', { variations: { elements } })]])).toMatchObject([
+      { code: 'no-variants', message: 'The ids of its variants are missing or too long.' },
+    ]);
+  });
+
+  it('holds no half of an emoji, for which brickfox would refuse all reports', async () => {
+    const refuses = (row: Row) => (row.brand ? { problem: '😀'.repeat(600), column: 'brand' } : undefined);
+    const reports = await told([[product('1', { manufacturer: { name: 'Acme' } })]], { refuses });
+    expect(reports.some(({ message }) => /\p{Cs}/u.test(message!))).toBe(false);
+  });
+
   it("leaves the reason of the project's own mapping in the task's log", async () => {
     const mapProduct: MapProduct = () => {
       throw new Error('internal detail');
@@ -855,10 +927,56 @@ describe('what brickfox is told', () => {
     }) as typeof fetch;
     const client = createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher: answers });
     const { done, says } = await run({ client }, productrWith());
-    expect(reports).toHaveLength(6);
+    // The seventh, at the end of the run, brings all that was not taken; only it is left untold.
+    expect(reports).toHaveLength(7);
+    expect(reports.at(-1)!.elements).toHaveLength(14);
     expect(done.created).toBe(8);
     expect(reads).toHaveLength(9);
-    expect(says('did not take the word')).toMatchObject({ reports: '2' });
+    expect(says('did not take the word')).toMatchObject({ reports: 14 });
+  });
+
+  it('is told at the end of the run when brickfox did not take it at first, unless a newer word was taken', async () => {
+    const { reports, fetcher } = pagesOfBrickfox([product('1')], [product('2')], [product('2', { variations: { elements: [] } })]);
+    const answers = (async (url: string | URL | Request, init?: RequestInit) => {
+      const answer = await fetcher(url, init);
+      const isRefused = String(url).endsWith('/report') && reports.length < 3;
+      return isRefused ? json(400, { message: 'elements[1]: Das Feld fehlt.' }) : answer;
+    }) as typeof fetch;
+    const client = createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher: answers });
+    const { says } = await run({ client }, productrWith());
+    expect(reports[2]!.elements).toMatchObject([{ externalEntityId: '2', code: 'no-variants' }]);
+    expect(reports[3]!.elements.map(({ externalEntityId }) => externalEntityId)).toEqual(['1-1', '1', '2-1']);
+    expect(says('did not take the word')).toBeUndefined();
+
+    const refused = await run(
+      {
+        client: {
+          ...client,
+          reportProducts: createBrickfoxClient(
+            { email: 'a@example.test', password: 'x' },
+            {
+              fetcher: (async (url) =>
+                String(url).endsWith('login_check') ?
+                  json(200, { token: 'jwt' })
+                : json(400, { message: 'elements[1]: Das Feld fehlt.' })) as typeof fetch,
+            }
+          ).reportProducts,
+        },
+      },
+      productrWith()
+    );
+    expect(refused.says('did not take the word')).toMatchObject({ reason: 'brickfox refused reports: elements[1]: Das Feld fehlt.' });
+  });
+
+  it('is told though a later page breaks the run', async () => {
+    const { client } = brickfoxWith([product('1')], [product('2')]);
+    let calls = 0;
+    const reportProducts = async () => {
+      if ((calls += 1) === 1) throw new BrickfoxTimeout('down');
+    };
+    const productr = productrWith({ refuses: (row) => (row.external_id === '2-1' ? { problem: 'changed', column: null } : undefined) });
+    await expect(run({ client: { ...client, reportProducts } }, productr)).rejects.toThrow('changed the same record');
+    expect(calls).toBe(2);
   });
 
   it('does not hide that the run was stopped', async () => {

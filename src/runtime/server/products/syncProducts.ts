@@ -8,7 +8,7 @@ import type { BrickfoxClient } from '../brickfox/client';
 import type { ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
-import { courtesyOf } from '../brickfox/courtesy';
+import { reportsTo } from '../brickfox/reportsTo';
 import { TREE_NAME } from '../categories/treeName';
 import { nameSome } from '../nameSome';
 import { askForPrices, importTree, renameTree } from '../prices/pricesPending';
@@ -64,7 +64,7 @@ export async function syncProducts(
     withoutId: 0,
   };
   const report = nameSome(log);
-  const tellBrickfox = courtesyOf(report);
+  const toBrickfox = reportsTo(brickfox.reportProducts, log);
   const opened = await openCategories(productr);
   if (!opened) {
     log.info('The products wait until every category was taken over once');
@@ -98,13 +98,17 @@ export async function syncProducts(
     held: HeldProduct | undefined,
     reports: ProductReports
   ): Promise<PreparedProduct | undefined> {
-    const { rows, unfit, unknownCategories } = rowsOf(product, context, held);
+    const { rows, unfit, codesLeftOut, unknownCategories } = rowsOf(product, context, held);
     for (const name of product.named) if (!family.attributes.has(sameKey(name))) withoutAttribute.add(name);
     done.unknownCategories += unknownCategories;
-    done.valuesLeftOut += unfit.length;
+    done.valuesLeftOut += unfit.length + codesLeftOut.length;
     if (unfit.length > 0)
       report('Values that do not fit their attribute were left out', { product: product.externalId, attributes: unfit.join(', ') });
-    for (const key of unfit) reports.leftOut(product.externalId, key);
+    for (const key of unfit) reports.leftOut('productExport', product.externalId, key);
+    for (const { variant, code } of codesLeftOut) {
+      report('A SKU or an EAN Productr does not take was left out', { variant, code });
+      reports.leftOut('variationExport', variant, code);
+    }
     try {
       await mapProduct?.({ product: record, rows });
       if (rows.some((row) => Object.values(row).some((cell) => typeof cell !== 'string')))
@@ -123,12 +127,12 @@ export async function syncProducts(
   }
 
   async function takePage(records: unknown[]) {
-    const reports = productReports();
     const read = records.flatMap((record) => {
       const product = productOf(record);
       if (!product) done.withoutId += 1;
       return product ? [{ record, product }] : [];
     });
+    const reports = productReports(read.flatMap(({ product }) => product.variants.map(({ externalId }) => externalId)));
     const known = await heldProducts(
       productr,
       read.map(({ product }) => product),
@@ -151,7 +155,8 @@ export async function syncProducts(
       }
       if (product.variants.length === 0) {
         report('A product came without variants and was left out', { product: product.externalId });
-        reports.problem('productExport', product.externalId, 'error', 'no-variants', 'It came without variants.');
+        const message = product.unnamedVariants > 0 ? 'The ids of its variants are missing or too long.' : 'It came without variants.';
+        reports.problem('productExport', product.externalId, 'error', 'no-variants', message);
       }
       const ready = await preparedOf(record, product, await known.held(product), reports);
       if (ready) prepared.push(ready);
@@ -181,8 +186,7 @@ export async function syncProducts(
     done.valuesLeftOut += imported.valuesLeftOut;
     reports.imported(prepared, imported);
     // Before the next page is asked for, which acknowledges this one.
-    const all = reports.all();
-    await tellBrickfox(() => brickfox.reportProducts(all), 'brickfox did not take the word on products', { reports: String(all.length) });
+    await toBrickfox.tell(reports.all());
   }
 
   /** From here on brickfox knows where the first import stands, so a run that breaks off is gone on with. */
@@ -197,7 +201,11 @@ export async function syncProducts(
     limit: PRODUCTS_PER_PAGE,
     onStarted: markStarted,
   });
-  for await (const records of pages) await takePage(records);
+  try {
+    for await (const records of pages) await takePage(records);
+  } finally {
+    await toBrickfox.finish();
+  }
   if (done.withoutId > 0) log.warn('Products or variants without an id Productr takes were left out', { count: done.withoutId });
   if (withoutAttribute.size > 0) {
     log.warn('The family has no attribute with the key of these attributes and options of brickfox', {

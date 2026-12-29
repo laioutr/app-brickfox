@@ -221,6 +221,35 @@ describe('a status', () => {
     }
   });
 
+  it('that lacks just the quantity it speaks of is told of, and what it names is taken', async () => {
+    for (const [over, writes] of [
+      [{ status: 'partlyreturned', shippedQuantity: 2 }, 1],
+      [{ status: 'partlyshipped', cancelledQuantity: 1 }, 0],
+      [{ status: 'shipped', orderedQuantity: undefined }, 0],
+    ] as const) {
+      const told = await run({ pages: [[status([position('1', over)])]] });
+      expect(told.reported[0].message).toContain('without its quantities');
+      expect(told.writes).toHaveLength(writes);
+    }
+    for (const over of [
+      { status: 'partlyshipped', returnedQuantity: 1 },
+      { status: 'shipped', cancelledQuantity: 2 },
+    ]) {
+      const { reported } = await run({
+        pages: [[status([position('1', over)])]],
+        order: orderIn({ lines: [lineIn('l-a', 2, { cancelled: 0 })] }),
+      });
+      expect(reported[0].message).not.toContain('without its quantities');
+    }
+  });
+
+  it('"partly" of the order is about the line that moved', async () => {
+    const page = [status([position('1', { shippedQuantity: 1 }), position('2')], { status: 'partlyshipped' })];
+    expect((await run({ pages: [page] })).reported[0]).toMatchObject({ type: 'info' });
+    const none = [status([position('1'), position('2')], { status: 'partlyshipped' })];
+    expect((await run({ pages: [none] })).reported[0]).toMatchObject({ type: 'warning' });
+  });
+
   it('of a line the order does not have is told of', async () => {
     const { reported } = await run({ pages: [[status([position('9', shipped(1))])]] });
     expect(reported[0]).toMatchObject({ type: 'warning' });
@@ -295,6 +324,8 @@ describe('a page', () => {
     const { done, reads, reported } = await run({ pages: [two], order: null });
     expect((done as Error).message).toContain('knows none of the orders');
     expect([reads.length, reported]).toEqual([1, []]);
+    const unnumbered = await run({ pages: [[status([position('1', shipped(1))], { externalOrderId: undefined })]], order: null });
+    expect(unnumbered.done).toBeInstanceOf(Error);
     const past = await run({ pages: [two], order: null, skipUnknown: true });
     expect(past.done).toMatchObject({ unknown: 2 });
     expect(past.reads).toHaveLength(2);
@@ -318,7 +349,10 @@ describe('a page', () => {
   });
 
   it('is acknowledged even when brickfox does not take the word on it', async () => {
-    const { done, reads } = await run({ pages: [two], reportFails: true });
+    const { done, reads, reported, log } = await run({ pages: [two], reportFails: true });
+    // Once after the page and once more at the end of the run.
+    expect(reported).toHaveLength(4);
+    expect(log.lines.at(-1)!.fields).toMatchObject({ reports: 2 });
     expect(done).toMatchObject({ fulfilments: 2 });
     expect(reads).toHaveLength(2);
   });

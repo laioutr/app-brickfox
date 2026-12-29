@@ -17,6 +17,8 @@ const BY_HAND = 'handled by hand';
 const SHIPPED_ELSEWHERE = 'shipped without brickfox';
 /** Orders brickfox leaves unanswered in a row before one from the end of the page decides whether it is unavailable. */
 const UNANSWERED = 3;
+/** Numbers of `handledByHand` one run names in its log. */
+const NUMBERS_NAMED = 50;
 
 /** A project's own change of an order before it goes to brickfox. */
 export type MapOrder = (context: { order: Order; brickfoxOrder: BrickfoxOrder }) => void | Promise<void>;
@@ -43,6 +45,7 @@ export async function handOverOrders(
   const done = { handedOver: 0, knownBefore: 0, faulty: 0, notSent: 0, beforeStart: 0, shippedElsewhere: 0, handledByHand: 0 };
   const report = nameSome(log);
   const articlesOf = articleFinder(productr);
+  const notFound = new Set(handledByHand);
   let unanswered = 0;
 
   async function acknowledge({ orderId, number }: Order, reference: string) {
@@ -70,8 +73,8 @@ export async function handOverOrders(
     if (waiting.email === undefined && !waiting.personErased) {
       throw new CheckoutrError("The Checkoutr token may not read the buyer's data: it lacks the scope orders.pii:read.");
     }
-    // Before it is held: a held order can no longer be cancelled by the buyer.
-    brickfoxOrderOf(waiting, await articlesOf(waiting));
+    // Before it is held, the project's mapping too: a held order can no longer be cancelled by the buyer.
+    await mapped(waiting);
     if (!(await checkoutr.hold(orderId))) throw new Unsendable('it was cancelled or given back meanwhile');
     // Units may have been cancelled or shipped since the page was read, and brickfox takes no correction.
     const order = await checkoutr.order(orderId);
@@ -105,6 +108,7 @@ export async function handOverOrders(
     for (let order = queue.shift(); order; order = unanswered === UNANSWERED ? queue.pop() : queue.shift()) {
       if (handledByHand.includes(order.number)) {
         done.handledByHand += 1;
+        notFound.delete(order.number);
         await acknowledge(order, BY_HAND);
         continue;
       }
@@ -134,6 +138,11 @@ export async function handOverOrders(
         });
       }
     }
+  }
+  if (notFound.size > 0) {
+    log.warn('Orders handled by hand were not found among those Checkoutr hands over: check their numbers', {
+      orders: [...notFound].slice(0, NUMBERS_NAMED).join(', '),
+    });
   }
   if (unanswered >= UNANSWERED) throw new BrickfoxTimeout('brickfox did not answer for the last orders. Try again later.');
   return done;

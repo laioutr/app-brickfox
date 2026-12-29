@@ -102,28 +102,32 @@ There is no service, database or admin of its own.
 
 #### What brickfox is told
 
-After each page brickfox is told what became of every product and variant, and shows it there:
+After each page brickfox is told what became of every product and variant that went to Productr, and shows it there:
 
-| Word                  | Where                    | Meaning                                                                    |
-| --------------------- | ------------------------ | -------------------------------------------------------------------------- |
-| info                  | product, variant         | Taken over into Productr                                                   |
-| `values-left-out`     | product, warning         | Taken over without the values the message names                            |
-| `sku-not-changed`     | variant, warning         | Correct the changed SKU in Productr                                        |
-| `variant-not-removed` | variant, warning         | Deleted in brickfox; remove it in Productr                                 |
-| `change-refused`      | product, warning         | Productr refused a new SKU, EAN or the switching off                       |
-| `productr-<problem>`  | variant, error           | Productr refused the variant, for the problem it names                     |
-| `product-not-found`   | variant, error           | A new variant whose product was not found in Productr                      |
-| `mapping-failed`      | product, error           | The project's own mapping failed; the reason stands in the task's log only |
-| `no-variants`         | product, error           | It came without variants                                                   |
-| `variants-refused`    | product, follow-up error | None of its variants was taken                                             |
+| Code                  | Where                       | Meaning                                                                    |
+| --------------------- | --------------------------- | -------------------------------------------------------------------------- |
+| none                  | product, variant: info      | Taken over into Productr                                                   |
+| `values-left-out`     | product, variant: warning   | Taken over without the values the message names                            |
+| `sku-not-changed`     | variant: warning            | The SKU could not be changed in Productr                                   |
+| `variant-not-removed` | variant: warning            | Deleted in brickfox; remove it in Productr                                 |
+| `change-refused`      | product, variant: warning   | Productr refused a new SKU or EAN, or the switching off                    |
+| `productr-<problem>`  | variant: error              | Productr refused the variant, for the problem it names                     |
+| `product-not-found`   | variant: error              | A new variant whose product was not found in Productr                      |
+| `mapping-failed`      | product: error              | The project's own mapping failed; the reason stands in the task's log only |
+| `no-variants`         | product: error              | It came without variants, or without usable ids for them                   |
+| `variants-refused`    | product: error that follows | Productr refused every variant that was sent of it                         |
 
 - The codes stay the same, because brickfox groups errors by them.
 - **The channel's id the app reports is brickfox's own.** brickfox keeps what is reported there as the id it sends from then on,
   and the variants in Productr and the orders are linked by it.
-- A deleted product is confirmed once it is off in Productr. One that is not found there is not confirmed, and neither is a
-  deleted variant.
+- A deleted product is confirmed once it is off in Productr. One that is not found there is not confirmed, nor is one with the id
+  of a variant Productr holds, nor a deleted variant: brickfox takes the word on a product and on a variant by the same action.
+- Nothing is told of a variant that is not active and not in Productr, or of one your mapping leaves out.
+- Productr does not say which variant holds a SKU. So where another one has the new SKU, or the EAN alone changed, the variant is
+  reported as taken over.
 - Prices and stock Productr refuses stand in the log of `sync-prices` only.
-- brickfox not taking a report never stops the products; the task's log says so.
+- brickfox not taking a report never stops the products. It is sent once more at the end of the run, and the task's log counts what
+  stayed untold.
 
 #### A mapping of your own
 
@@ -189,7 +193,7 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
   support assigns them, or the hook below changes them.
 - **An order that would be booked wrongly is not sent**, but reported and tried again at every run: an article that is not from
   brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in brickfox by hand and run `hand-over-orders` once
-  with `handledByHand`, a list of order numbers: Checkoutr no longer hands them over. Their shipment does not come back by itself then, and
+  with `handledByHand`, a list of order numbers: Checkoutr no longer hands them over, and the log names numbers it did not find. Their shipment does not come back by itself then, and
   where the shop captures at shipment, a person captures the money in Checkoutr.
 - **Known limit:** Productr hands out brickfox's ids of a product's first 20 variants only. An order of a later one is not sent.
 - An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
@@ -213,7 +217,8 @@ export default defineNitroPlugin((nitro) => {
 ```
 
 `order` is Checkoutr's, `brickfoxOrder` what is sent: change it in place, but leave `orderNumber` and the positions'
-`externalId`, by which the status finds its way back. A mapping that throws holds its order back.
+`externalId`, by which the status finds its way back. A mapping that throws keeps its order from being sent. It runs twice for an
+order: once before the order is held in Checkoutr, so that a failure leaves the buyer free to cancel, and once on what is sent.
 
 ## What brickfox's API does that surprises
 

@@ -239,7 +239,9 @@ describe('an order', () => {
       if (number === '2') throw new TypeError('ada@example.test');
       brickfoxOrder.paymentMethod = 'creditcard';
     };
-    const { sent, log, reasons } = await run({ pages: [[order('1'), order('2')]], mapOrder });
+    const { sent, log, reasons, steps } = await run({ pages: [[order('1'), order('2')]], mapOrder });
+    // Never held, so its buyer can still cancel it.
+    expect(steps).toEqual(['handover o-1', 'send 1', 'ack o-1 1']);
     expect(sent.map(({ paymentMethod }) => paymentMethod)).toEqual(['creditcard']);
     expect(reasons()).toEqual(["the project's own mapping failed: TypeError"]);
     expect(JSON.stringify(log.lines)).not.toContain('ada@');
@@ -303,6 +305,8 @@ describe('a hand-over', () => {
     const { done, steps } = await run({ pages: [[order('1'), order('2', { lines: [line('own')] })]], handledByHand: ['2'] });
     expect(steps).toEqual(['handover o-1', 'send 1', 'ack o-1 1', 'ack o-2 handled by hand']);
     expect(done).toMatchObject({ handledByHand: 1, notSent: 0 });
+    const { log } = await run({ pages: [[order('1')]], handledByHand: ['1', '#1'] });
+    expect(log.lines.map(({ fields }) => fields)).toEqual([{ orders: '#1' }]);
   });
 
   it('acknowledges what brickfox has, even as faulty, and nothing else', async () => {

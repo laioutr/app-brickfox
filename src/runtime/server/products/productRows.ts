@@ -45,7 +45,7 @@ function ofProduct(key: string, product: BrickfoxProduct, variants: BrickfoxVari
 }
 
 /**
- * A product's rows, and the attributes left out because a value does not fit. What finds a variant differs: a linked one
+ * A product's rows, and the attributes and codes left out because a value does not fit. What finds a variant differs: a linked one
  * goes by its link alone, since a row with another SKU or EAN than Productr holds is refused whole; one taken over by its
  * SKU; a new one brings everything it is made of.
  */
@@ -60,6 +60,7 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
   const hasAxes = familyVariant?.axes.every((axis) => variants.every(({ values }) => values.has(sameKey(axis))));
   const differs = familyVariant !== undefined && (variants.length > 1 || hasAxes === true);
   const unfit = new Set<string>();
+  const codesLeftOut: { variant: string; code: string }[] = [];
   const cells = (attribute: FamilyAttribute, said: Said | undefined): ProductRow => {
     if (!said) return {};
     const found = cellsOf(attribute, said, languages);
@@ -82,10 +83,10 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
     const row: ProductRow = { external_id: variant.externalId };
     if (!held?.linked.has(variant.externalId)) {
       if (variant.sku) row.sku = variant.sku;
-      if (variant.hasLongSku) unfit.add('sku');
+      if (variant.hasLongSku) codesLeftOut.push({ variant: variant.externalId, code: 'sku' });
       if (!isHeld(variant)) {
         if (isGtin(variant.ean)) row.gtin = variant.ean;
-        else if (variant.ean) unfit.add('ean');
+        else if (variant.ean) codesLeftOut.push({ variant: variant.externalId, code: 'ean' });
         Object.assign(row, held?.product ?? { product_code: product.code, family: family.key });
         if (differs && !held?.product) row.family_variant = familyVariant.key;
       }
@@ -98,5 +99,5 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
     }
     return row;
   });
-  return { rows, unfit: [...unfit], unknownCategories: product.categories.length - known.length };
+  return { rows, unfit: [...unfit], codesLeftOut, unknownCategories: product.categories.length - known.length };
 }

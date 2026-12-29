@@ -5,7 +5,7 @@ import type { BrickfoxClient, StatusReport } from '../brickfox/client';
 import type { CheckoutrClient, LineQuantity, Order } from '../checkoutr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
-import { courtesyOf } from '../brickfox/courtesy';
+import { reportsTo } from '../brickfox/reportsTo';
 import { CheckoutrError } from '../checkoutr/checkoutrError';
 import { CheckoutrRefusal } from '../checkoutr/checkoutrRefusal';
 import { nameSome } from '../nameSome';
@@ -38,7 +38,7 @@ export async function syncOrderStatus(
 ) {
   const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, unknown: 0, notOurs: 0 };
   const report = nameSome(log);
-  const tellBrickfox = courtesyOf(report);
+  const toBrickfox = reportsTo(brickfox.reportStatus, log);
 
   /** What the person at brickfox should know of the order; empty when all went well. */
   async function take({ orderId, number, lines }: OrderStatus, order: Order): Promise<string[]> {
@@ -107,6 +107,7 @@ export async function syncOrderStatus(
 
   async function takePage(records: unknown[]) {
     const reports: StatusReport[] = [];
+    let read = 0;
     let unknown = 0;
     for (const record of records) {
       const status = orderStatusOf(record);
@@ -116,6 +117,7 @@ export async function syncOrderStatus(
         continue;
       }
       done.orders += 1;
+      read += 1;
       const order = await checkoutr.order(status.orderId);
       if (!order) {
         unknown += 1;
@@ -132,15 +134,16 @@ export async function syncOrderStatus(
     }
     done.unknown += unknown;
     // One may be gone; all of them speak for a wrong token, and brickfox tells a shipment only once.
-    if (unknown > 0 && unknown === reports.length && !skipUnknown) throw new CheckoutrError(NONE_KNOWN);
-    if (reports.length === 0) return;
-    await tellBrickfox(() => brickfox.reportStatus(reports), 'brickfox did not take the word on the status of orders', {
-      orders: String(reports.length),
-    });
+    if (unknown > 0 && unknown === read && !skipUnknown) throw new CheckoutrError(NONE_KNOWN);
+    await toBrickfox.tell(reports);
   }
 
-  for await (const records of changesOf(brickfox, 'orderstatus', { fullExport: false, limit: ORDERS_PER_PAGE, isAsked: false })) {
-    await takePage(records);
+  try {
+    for await (const records of changesOf(brickfox, 'orderstatus', { fullExport: false, limit: ORDERS_PER_PAGE, isAsked: false })) {
+      await takePage(records);
+    }
+  } finally {
+    await toBrickfox.finish();
   }
   return done;
 }

@@ -21,20 +21,29 @@ export interface LineStatus {
 const SHIPPED = 'shipped';
 const RETURNED = 'returned';
 const CANCELLED = ['cancelled', 'cancelledbymarketplace'];
-/** Say that something moved, but not how much of it. */
-const VAGUE = ['partlyshipped', 'partlyreturned', 'partlycancelled', 'fulfilled'];
+/** Say that something moved, but not how much of it: that is in this quantity alone. */
+const MOVED: Record<string, 'shipped' | 'returned' | 'cancelled'> = {
+  partlyshipped: 'shipped',
+  fulfilled: 'shipped',
+  partlyreturned: 'returned',
+  partlycancelled: 'cancelled',
+};
+const isOfAll = (status: string) => status === SHIPPED || status === RETURNED || CANCELLED.includes(status);
 
 const countOf = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
+
+const namedOf = (position: Record<string, unknown>) => ({
+  shipped: countOf(position.shippedQuantity),
+  returned: countOf(position.returnedQuantity),
+  cancelled: countOf(position.cancelledQuantity),
+});
 
 /** The quantities of a position; for one that is missing, its status speaks. */
 function quantitiesOf(position: Record<string, unknown>, orderStatus: string) {
   const status = idOf(position.status) || orderStatus;
   const all = countOf(position.orderedQuantity);
-  const named = {
-    shipped: countOf(position.shippedQuantity),
-    returned: countOf(position.returnedQuantity),
-    cancelled: countOf(position.cancelledQuantity),
-  };
+  const named = namedOf(position);
+  const moved = MOVED[status];
   const returned = named.returned || (status === RETURNED ? all - named.cancelled : 0);
   const shipped = named.shipped || (status === SHIPPED ? all - named.cancelled : 0);
   return {
@@ -42,7 +51,10 @@ function quantitiesOf(position: Record<string, unknown>, orderStatus: string) {
     shipped: Math.max(shipped, returned),
     returned,
     cancelled: named.cancelled || (CANCELLED.includes(status) ? all - named.shipped : 0),
-    isVague: VAGUE.includes(status) && named.shipped + named.returned + named.cancelled === 0,
+    isVague:
+      moved ?
+        named[moved] === 0 && !(moved === 'shipped' && returned > 0)
+      : isOfAll(status) && all === 0 && named.shipped + named.returned + named.cancelled === 0,
   };
 }
 
@@ -60,11 +72,15 @@ export function numberOf(record: unknown): string {
 /** One of brickfox's status changes: the order in Checkoutr and its lines by their place in it. */
 export function orderStatusOf(record: unknown) {
   const element = objectOf(record);
-  const status = idOf(element.status);
+  const positions = elementsOf(element.positionStatus);
+  const ofOrder = idOf(element.status);
+  const moved = MOVED[ofOrder];
+  // "Partly" of an order is explained by the position that moved; the others have nothing to say.
+  const status = moved && positions.some((position) => namedOf(position)[moved] > 0) ? '' : ofOrder;
   const number = numberOf(record);
   let orderId: string | undefined;
   const lines = new Map<number, LineStatus>();
-  for (const position of elementsOf(element.positionStatus)) {
+  for (const position of positions) {
     const found = lineOfPosition(position.externalOrderPositionId);
     if (!found || (orderId !== undefined && found.orderId !== orderId)) continue;
     orderId = found.orderId;

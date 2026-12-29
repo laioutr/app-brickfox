@@ -21,8 +21,10 @@ export interface PreparedProduct {
 /** What Productr said no to: a whole variant, or one value of a product. */
 export interface Refusal {
   product: string;
-  /** Absent where a value was left out and the rest was taken. */
+  /** Absent where it is about the product as a whole. */
   variant?: string;
+  /** The value of `column` was left out and the rest taken. */
+  isLeftOut?: boolean;
   problem: string;
   column?: string;
 }
@@ -91,11 +93,12 @@ export async function importProducts(productr: ProductrClient, products: readonl
     // Left out with another row of the same product already.
     if (row[name] === undefined) return true;
     const value = row[name];
-    for (const one of name === 'gtin' || OF_ONE_ROW.has(problem) ? [row] : product.rows) if (one[name] === value) delete one[name];
+    const isOfRow = name === 'gtin' || OF_ONE_ROW.has(problem);
+    for (const one of isOfRow ? [row] : product.rows) if (one[name] === value) delete one[name];
     if (problem === 'unknownAttribute') return true;
     done.valuesLeftOut += 1;
     const refusal = { product: product.externalId, column: name, problem };
-    refusals.push(refusal);
+    refusals.push({ ...refusal, isLeftOut: true, ...(isOfRow && { variant: row.external_id }) });
     report('Productr did not take a value, and the rest was sent without it', refusal);
     return true;
   }
