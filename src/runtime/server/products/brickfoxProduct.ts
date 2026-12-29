@@ -17,6 +17,7 @@ export interface BrickfoxVariant {
   externalId: string;
   /** Empty for none, and for one longer than Productr takes. */
   sku: string;
+  hasLongSku: boolean;
   ean: string;
   active: boolean;
   deleted: boolean;
@@ -154,6 +155,7 @@ export function productOf(record: unknown): BrickfoxProduct | undefined {
       {
         externalId: id,
         sku: sku.length > CODE_CHARS ? '' : sku,
+        hasLongSku: sku.length > CODE_CHARS,
         ean: textOf(variation.ean),
         active: variation.status !== false,
         deleted: variation.deleted === true,

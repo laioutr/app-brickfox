@@ -3,6 +3,9 @@ import type { ProductrClient } from '../productr/client';
 import type { BrickfoxProduct, BrickfoxVariant } from './brickfoxProduct';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
+/** Variants tried to find the product of one that was taken over. */
+const SKUS_TRIED = 5;
+
 export type Report = (message: string, fields: Record<string, string>) => void;
 
 /** What Productr holds of the products of one page, and the changes an import cannot make. */
@@ -29,12 +32,15 @@ export async function heldProducts(productr: ProductrClient, products: readonly 
   async function idOf(product: BrickfoxProduct): Promise<string | undefined> {
     const own = await productr.productByCode(product.code);
     if (own) return own.id;
-    const known = product.variants.find(({ sku, deleted }) => !deleted && skus.has(sku));
-    if (!known) return undefined;
-    const found = await productr.productBySku(known.sku);
-    const link = linked.get(known.externalId);
-    // Another product's variant may hold the SKU this one was given in brickfox.
-    return found && (link === undefined || link === found.variantId) ? found.productId : undefined;
+    const known = product.variants.filter(({ sku, deleted }) => !deleted && skus.has(sku));
+    known.sort((one, other) => Number(isLinked(other)) - Number(isLinked(one)));
+    for (const { externalId, sku } of known.slice(0, SKUS_TRIED)) {
+      const found = await productr.productBySku(sku);
+      const link = linked.get(externalId);
+      // Another product's variant may hold the SKU this one was given in brickfox.
+      if (found && (link === undefined || link === found.variantId)) return found.productId;
+    }
+    return undefined;
   }
 
   /** Brings the SKU and EAN of linked variants up to date, which an import only finds by and never changes. */

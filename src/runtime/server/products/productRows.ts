@@ -24,6 +24,8 @@ export interface RowsContext {
 
 /** What a product's own values may take up in the rows of all its variants. */
 const REPEATED_CHARS = 2_000_000;
+/** A name is shorter, a description longer. */
+const SHORT_CHARS = 500;
 
 /** The check digit of a GTIN: Productr refuses the whole row of a variant with a wrong one. */
 export function isGtin(code: string): boolean {
@@ -71,13 +73,16 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
   for (const [key, attribute] of family.attributes) {
     if (!differs || !attribute.ofVariant) Object.assign(ofTheProduct, cells(attribute, ofProduct(key, product, variants)));
   }
-  // Every row carries them, so that one refused does not leave the product without a name; long ones stand once.
+  // Every row carries them, so that one refused does not leave the product without a name; long texts stand once.
   const isLong = variants.length * Object.values(ofTheProduct).join('').length > REPEATED_CHARS;
+
+  const short = Object.fromEntries(Object.entries(ofTheProduct).filter(([, cell]) => cell.length <= SHORT_CHARS));
 
   const rows = variants.map((variant, at) => {
     const row: ProductRow = { external_id: variant.externalId };
     if (!held?.linked.has(variant.externalId)) {
       if (variant.sku) row.sku = variant.sku;
+      if (variant.hasLongSku) unfit.add('sku');
       if (!isHeld(variant)) {
         if (isGtin(variant.ean)) row.gtin = variant.ean;
         else if (variant.ean) unfit.add('ean');
@@ -87,7 +92,7 @@ export function rowsOf(product: BrickfoxProduct, { family, languages, categories
     }
     row.enabled = String(enabled);
     if (known.length > 0) row.categories = known.join('|');
-    if (at === 0 || !isLong) Object.assign(row, ofTheProduct);
+    Object.assign(row, at === 0 || !isLong ? ofTheProduct : short);
     for (const [key, attribute] of family.attributes) {
       if (differs && attribute.ofVariant) Object.assign(row, cells(attribute, variant.values.get(key) ?? product.values.get(key)));
     }

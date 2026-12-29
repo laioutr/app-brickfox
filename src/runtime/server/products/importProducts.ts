@@ -4,8 +4,11 @@ import type { ProductrClient } from '../productr/client';
 import type { ProductRow } from './productRows';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
-/** Productr names the first 20 failures of an import, so a page with more is sent again and again until all are known. */
-const ROUNDS = 25;
+/**
+ * Productr names the first 20 failures of an import, so a page with more is sent again until all are known. The bound keeps
+ * a page from taking a whole run, which would have it come again for good.
+ */
+const ROUNDS = 100;
 /** What makes a row the variant it is: without it the row would be another one, so it is refused instead. */
 const NEEDED = new Set('variant_id sku external_id product_id product_code family family_variant enabled'.split(' '));
 
@@ -24,7 +27,12 @@ export interface ImportOptions {
 
 /** `attribute:sku` and `name.de` are the attributes sku and name. */
 const attributeOf = (column: string) => sameKey(column.replace(/^attribute:/, '').split('.')[0]!);
-const isAttribute = (column: string) => !NEEDED.has(column) && column !== 'gtin' && column !== 'categories';
+const isAttribute = (column: string) => !NEEDED.has(column) && !/^(?:gtin|categories|slug(?:\..*)?|(?:price|stock):.*)$/.test(column);
+/** What Productr says of a file it cannot read. Any other refusal is not about the file, and ends the run. */
+const UNREADABLE =
+  /(?:^|: )(?:unreadable|controlCharacter|encoding|tooLarge|tooManyRows|tooManyColumns|columnTwice|empty|mapping|wholeAndByLanguage|noIdentifier)$/;
+/** Problems of one row, whose value may be right in another. */
+const OF_ONE_ROW = new Set(['axisChanged', 'rowsDisagree']);
 
 /**
  * Imports products and mends what Productr refuses: it writes a row whole or not at all, so one value it does not take
@@ -40,23 +48,32 @@ export async function importProducts(productr: ProductrClient, products: readonl
     report('Productr refused a variant', { variant: row.external_id ?? '', problem, ...(column && { column }) });
   }
 
+  /** Leaves out what the family of a product has no attribute for. */
+  const trimmed = new Set<PreparedProduct>();
+  async function trim(product: PreparedProduct) {
+    if (trimmed.has(product)) return;
+    trimmed.add(product);
+    const known = await attributesOf(product);
+    if (!known) return;
+    for (const row of product.rows) {
+      for (const name of Object.keys(row)) if (isAttribute(name) && !known.has(attributeOf(name))) delete row[name];
+    }
+  }
+
   /** Leaves out what the refusal is about; false when nothing can be. */
   async function mend(product: PreparedProduct, row: ProductRow, problem: string, column: string | null): Promise<boolean> {
-    if (column === null || NEEDED.has(column)) return false;
-    // Mended with another row of the same product already.
-    if (row[column] === undefined) return true;
-    if (problem === 'unknownAttribute') {
-      const known = await attributesOf(product);
-      for (const one of product.rows) {
-        for (const name of Object.keys(one))
-          if (name === column || (known && isAttribute(name) && !known.has(attributeOf(name)))) delete one[name];
-      }
-      return true;
-    }
-    const value = row[column];
-    for (const one of product.rows) if (one[column] === value) delete one[column];
+    // A new variant is found by the EAN of another, and Productr then names what else differs: the SKU, or the code.
+    const isOfAnother = (problem === 'identifiersDisagree' || problem === 'taken') && row.gtin !== undefined;
+    const name = isOfAnother ? 'gtin' : column;
+    if (name === null || NEEDED.has(name)) return false;
+    if (problem === 'unknownAttribute') await trim(product);
+    // Left out with another row of the same product already.
+    if (row[name] === undefined) return true;
+    const value = row[name];
+    for (const one of name === 'gtin' || OF_ONE_ROW.has(problem) ? [row] : product.rows) if (one[name] === value) delete one[name];
+    if (problem === 'unknownAttribute') return true;
     done.valuesLeftOut += 1;
-    report('Productr did not take a value, and the rest was sent without it', { product: product.externalId, column, problem });
+    report('Productr did not take a value, and the rest was sent without it', { product: product.externalId, column: name, problem });
     return true;
   }
 
@@ -93,6 +110,9 @@ export async function importProducts(productr: ProductrClient, products: readonl
         return;
       }
       if (!isMended && unnamed === 0) return;
+      // Those not named are likely of another family too, and would each cost a round.
+      if (unnamed > 0 && run.failures.some(({ problem }) => problem === 'unknownAttribute'))
+        for (const product of left) await trim(product);
       left = (unnamed > 0 ? left : [...failed]).filter(({ rows }) => rows.length > 0);
     }
   }
@@ -102,7 +122,7 @@ export async function importProducts(productr: ProductrClient, products: readonl
     try {
       await send(file);
     } catch (error) {
-      if (!(error instanceof ProductrRefusal)) throw error;
+      if (!(error instanceof ProductrRefusal && UNREADABLE.test(error.reason))) throw error;
       const [product] = file;
       if (file.length > 1) for (const one of file) await sendApart([one]);
       else if (product) {

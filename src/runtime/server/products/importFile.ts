@@ -1,5 +1,5 @@
 import { setTimeout } from 'node:timers/promises';
-import type { ImportColumn, ImportRun, ProductrClient } from '../productr/client';
+import type { ImportRun, ProductrClient } from '../productr/client';
 import type { ProductRow } from './productRows';
 import { ProductrError } from '../productr/productrError';
 import { ProductrRefusal } from '../productr/productrRefusal';
@@ -48,13 +48,12 @@ export function filesOf<P extends { rows: ProductRow[] }>(products: readonly P[]
   return files;
 }
 
-/** Starts an uploaded import; false while others keep Productr busy. */
-async function started(productr: ProductrClient, id: string, columns: ImportColumn[], total: number): Promise<boolean> {
+/** What a write answers, or undefined while other files keep Productr busy: that says nothing about this one. */
+async function unlessBusy<T>(write: () => Promise<T>): Promise<T | undefined> {
   try {
-    await productr.startImport(id, columns, total);
-    return true;
+    return await write();
   } catch (error) {
-    if (error instanceof ProductrRefusal && /: busy$/.test(error.reason)) return false;
+    if (error instanceof ProductrRefusal && /(?:^|: )busy$/.test(error.reason)) return undefined;
     throw error;
   }
 }
@@ -65,13 +64,18 @@ export async function importRows(
   rows: readonly ProductRow[],
   { signal, pollMs = POLL_MS }: { signal?: AbortSignal; pollMs?: number } = {}
 ): Promise<{ run: ImportRun; ignored: string[] }> {
-  const { id, total, columns } = await productr.uploadImport(csvOf(rows));
+  let uploaded: Awaited<ReturnType<ProductrClient['uploadImport']>> | undefined;
   let isStarted = false;
   for (let waited = 0; waited <= WAIT_MS; waited += pollMs) {
-    isStarted ||= await started(productr, id, columns, total);
+    uploaded ??= await unlessBusy(() => productr.uploadImport(csvOf(rows)));
+    if (uploaded && !isStarted) {
+      const { id, columns, total } = uploaded;
+      isStarted = (await unlessBusy(() => productr.startImport(id, columns, total))) !== undefined;
+    }
     await setTimeout(pollMs, undefined, { signal });
-    if (!isStarted) continue;
-    const run = await productr.importRun(id);
+    if (!uploaded || !isStarted) continue;
+    const { columns } = uploaded;
+    const run = await productr.importRun(uploaded.id);
     if (run.status === 'failed') throw new ProductrError('Productr gave up an import. The next run brings its products again.');
     if (run.status === 'done')
       return { run, ignored: columns.filter(({ target }) => target.kind === 'ignore').map(({ column }) => column) };
