@@ -100,6 +100,31 @@ There is no service, database or admin of its own.
   and perhaps before Productr has the variant. A read that is going on is finished first. Until it is through, changed prices
   and stock wait for their place in it: in a large catalogue that is longer than five minutes.
 
+#### What brickfox is told
+
+After each page brickfox is told what became of every product and variant, and shows it there:
+
+| Word                  | Where                    | Meaning                                                                    |
+| --------------------- | ------------------------ | -------------------------------------------------------------------------- |
+| info                  | product, variant         | Taken over into Productr                                                   |
+| `values-left-out`     | product, warning         | Taken over without the values the message names                            |
+| `sku-not-changed`     | variant, warning         | Correct the changed SKU in Productr                                        |
+| `variant-not-removed` | variant, warning         | Deleted in brickfox; remove it in Productr                                 |
+| `change-refused`      | product, warning         | Productr refused a new SKU, EAN or the switching off                       |
+| `productr-<problem>`  | variant, error           | Productr refused the variant, for the problem it names                     |
+| `product-not-found`   | variant, error           | A new variant whose product was not found in Productr                      |
+| `mapping-failed`      | product, error           | The project's own mapping failed; the reason stands in the task's log only |
+| `no-variants`         | product, error           | It came without variants                                                   |
+| `variants-refused`    | product, follow-up error | None of its variants was taken                                             |
+
+- The codes stay the same, because brickfox groups errors by them.
+- **The channel's id the app reports is brickfox's own.** brickfox keeps what is reported there as the id it sends from then on,
+  and the variants in Productr and the orders are linked by it.
+- A deleted product is confirmed once it is off in Productr. One that is not found there is not confirmed, and neither is a
+  deleted variant.
+- Prices and stock Productr refuses stand in the log of `sync-prices` only.
+- brickfox not taking a report never stops the products; the task's log says so.
+
 #### A mapping of your own
 
 A server plugin of the storefront can change what is sent for each product, before it goes to Productr:

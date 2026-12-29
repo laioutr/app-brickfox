@@ -24,6 +24,21 @@ export interface StatusReport {
   message: string;
 }
 
+/** What the channel did with a product or a variant it was handed. */
+export interface ProductReport {
+  type: 'info' | 'warning' | 'error' | 'consequentialError';
+  action: 'productExport' | 'variationExport';
+  /** brickfox's id of it. */
+  externalEntityId: string;
+  /** The channel's id of it, which brickfox stores as the id it knows it by. */
+  salesChannelEntityId?: string;
+  code?: string;
+  message: string;
+}
+
+/** Reports brickfox takes in one call. */
+const REPORTS_PER_CALL = 500;
+
 export interface BrickfoxClient {
   /** Reads one of the sales channel's lists, such as `orderstatus`. */
   get(list: string, query?: Record<string, string>): Promise<Record<string, unknown>>;
@@ -31,6 +46,8 @@ export interface BrickfoxClient {
   sendOrder(order: object): Promise<OrderOutcome>;
   /** Shows in brickfox's log of each order what became of its status. */
   reportStatus(reports: readonly StatusReport[]): Promise<void>;
+  /** Shows at each product and variant in brickfox what became of it. */
+  reportProducts(reports: readonly ProductReport[]): Promise<void>;
 }
 
 interface Answer {
@@ -132,6 +149,13 @@ export function createBrickfoxClient(
     return send();
   }
 
+  async function sendReports(path: string, reports: readonly object[]) {
+    for (let at = 0; at < reports.length; at += REPORTS_PER_CALL) {
+      const answer = await asSignedIn('POST', path, { elements: reports.slice(at, at + REPORTS_PER_CALL) });
+      if (answer.status !== 200 && answer.status !== 202) throw refusalOf(answer);
+    }
+  }
+
   return {
     async get(list, query = {}) {
       const answer = await asSignedIn('GET', `${list}?${new URLSearchParams(query)}`);
@@ -153,10 +177,11 @@ export function createBrickfoxClient(
       if (Number(body.duplicates) > 0) return 'duplicate';
       throw new BrickfoxError('brickfox did not say what became of an order.');
     },
-    async reportStatus(reports) {
-      const elements = reports.map((report) => ({ action: 'orderStatusExport', ...report }));
-      const answer = await asSignedIn('POST', 'orderstatus/report', { elements });
-      if (answer.status !== 200 && answer.status !== 202) throw refusalOf(answer);
-    },
+    reportStatus: (reports) =>
+      sendReports(
+        'orderstatus/report',
+        reports.map((report) => ({ action: 'orderStatusExport', ...report }))
+      ),
+    reportProducts: (reports) => sendReports('products/report', reports),
   };
 }

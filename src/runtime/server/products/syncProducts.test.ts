@@ -22,8 +22,8 @@ const product = (id: string, more: object = {}) => ({
 const colour = (value: string) => ({ options: { elements: [{ name: 'Color', value }] } });
 
 function brickfoxWith(...pages: object[][]) {
-  const { reads, fetcher } = pagesOfBrickfox(...pages);
-  return { reads, client: createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher }) };
+  const { reads, reports, fetcher } = pagesOfBrickfox(...pages);
+  return { reads, reports, client: createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher }) };
 }
 
 const attribute = (key: string, type = 'text', more: object = {}) => ({
@@ -67,6 +67,7 @@ function productrWith({
   refuses = () => undefined,
   unreadable = () => false,
   unreadableAs = 'tooManyColumns',
+  unreadableAt = '',
   status = 'done',
   ignored = [],
 }: {
@@ -80,6 +81,7 @@ function productrWith({
   /** A file it does not read at all. */
   unreadable?: (rows: Row[]) => boolean;
   unreadableAs?: string;
+  unreadableAt?: string;
   status?: string;
   ignored?: string[];
 } = {}) {
@@ -170,7 +172,7 @@ function productrWith({
           fullLeft -= 1;
           return json(400, { error: 'refused', problems: [{ path: '', problem: 'busy' }] });
         }
-        if (unreadable(rows)) return json(400, { error: 'refused', problems: [{ path: '', problem: unreadableAs }] });
+        if (unreadable(rows)) return json(400, { error: 'refused', problems: [{ path: unreadableAt, problem: unreadableAs }] });
         imports.push(rows);
         const header = String(init.body).split('\n')[0]!.split(',');
         const suggested = header.map((column) => ({ column, target: { kind: ignored.includes(column) ? 'ignore' : 'x' } }));
@@ -197,7 +199,7 @@ function productrWith({
 
 type Options = { fullExport?: boolean; isRetry?: boolean; mapProduct?: MapProduct; familyVariant?: string };
 async function run(
-  brickfox: ReturnType<typeof brickfoxWith>,
+  brickfox: Pick<ReturnType<typeof brickfoxWith>, 'client'>,
   productr: ReturnType<typeof productrWith>,
   { fullExport = false, isRetry, mapProduct, familyVariant }: Options = {}
 ) {
@@ -600,7 +602,7 @@ describe("the project's own mapping", () => {
 
 describe('a run', () => {
   it('asks for a smaller page when brickfox takes too long for one', async () => {
-    const { client, reads } = brickfoxWith([product('1')]);
+    const { client } = brickfoxWith([product('1')]);
     const asked: (string | undefined)[] = [];
     const slow = {
       ...client,
@@ -611,7 +613,7 @@ describe('a run', () => {
       },
     };
     const productr = productrWith();
-    await run({ client: slow, reads }, productr);
+    await run({ client: slow }, productr);
     expect(asked).toEqual(['100', '25', '25']);
     expect(productr.imports).toHaveLength(1);
   });
@@ -703,6 +705,169 @@ describe('a run', () => {
     expect(isWeeklyProductExport(new Date('2026-12-27T03:03:00Z'))).toBe(true);
     expect(isWeeklyProductExport(new Date('2026-12-27T03:18:00Z'))).toBe(false);
     expect(isWeeklyProductExport(new Date('2026-12-28T03:03:00Z'))).toBe(false);
+  });
+});
+
+describe('what brickfox is told', () => {
+  const taken = (action: string, id: string) => ({
+    type: 'info',
+    action,
+    externalEntityId: id,
+    salesChannelEntityId: id,
+    message: 'Taken over into Productr',
+  });
+  const told = async (pages: object[][], options: Parameters<typeof productrWith>[0] = {}, more: Options = {}) => {
+    const brickfox = brickfoxWith(...pages);
+    await run(brickfox, productrWith(options), more);
+    return brickfox.reports.flatMap(({ elements }) => elements);
+  };
+
+  it("is each product and variant it took, by brickfox's own id, before the page is acknowledged", async () => {
+    const brickfox = brickfoxWith([product('1')], [product('2')]);
+    await run(brickfox, productrWith());
+    expect(brickfox.reports).toEqual([
+      { read: 1, elements: [taken('variationExport', '1-1'), taken('productExport', '1')] },
+      { read: 2, elements: [taken('variationExport', '2-1'), taken('productExport', '2')] },
+    ]);
+  });
+
+  it('is why a variant was refused, and that nothing of its product is left', async () => {
+    const refuses = (row: Row) => (row.external_id === '1-1' ? { problem: 'axisMissing', column: 'color' } : undefined);
+    const one = { type: 'error', action: 'variationExport', externalEntityId: '1-1', code: 'productr-axisMissing' };
+    const reports = await told([[product('1')]], { refuses });
+    expect(reports).toMatchObject([
+      { ...one, message: 'Productr refused it: axisMissing (color).' },
+      { type: 'consequentialError', action: 'productExport', externalEntityId: '1', code: 'variants-refused' },
+    ]);
+    expect(reports.some((report) => 'salesChannelEntityId' in report)).toBe(false);
+
+    // A value left out beside it is no longer what matters.
+    const attributes = { elements: [{ code: 'washable', values: { elements: [{ value: 'vielleicht' }] } }] };
+    expect(await told([[product('1', { attributes })]], { refuses })).toContainEqual(
+      expect.objectContaining({ externalEntityId: '1', type: 'consequentialError', code: 'variants-refused' })
+    );
+
+    const elements = [variation('1-1'), variation('1-2')];
+    expect(await told([[product('1', { variations: { elements } })]], { refuses })).toMatchObject([
+      one,
+      taken('variationExport', '1-2'),
+      taken('productExport', '1'),
+    ]);
+  });
+
+  it('is one warning for all values a product was taken without', async () => {
+    const refuses = (row: Row) => (row.brand ? { problem: 'pattern', column: 'brand' } : undefined);
+    const attributes = { elements: [{ code: 'washable', values: { elements: [{ value: 'vielleicht' }] } }] };
+    const reports = await told([[product('1', { manufacturer: { name: 'Acme' }, attributes })]], { refuses });
+    expect(reports).toContainEqual({
+      type: 'warning',
+      action: 'productExport',
+      externalEntityId: '1',
+      salesChannelEntityId: '1',
+      code: 'values-left-out',
+      message: 'Left out: washable. Left out: brand (pattern).',
+    });
+  });
+
+  it('is nothing of a product Productr did not say enough of', async () => {
+    const page = Array.from({ length: 3 }, (_, at) => product(String(at)));
+    const productr = productrWith();
+    const importRun = async () => ({ status: 'done' as const, created: 0, changed: 0, unchanged: 0, failed: 3, failures: [] });
+    const brickfox = brickfoxWith(page);
+    await run(brickfox, { ...productr, client: { ...productr.client, importRun } });
+    expect(brickfox.reports).toEqual([]);
+  });
+
+  it('is each product of a file Productr did not read, by the word for why', async () => {
+    const unreadable = (rows: Row[]) => rows.some((row) => row.external_id === '2-1');
+    const reports = await told([[product('1'), product('2')]], { unreadable, unreadableAt: 'file' });
+    expect(reports.find(({ externalEntityId }) => externalEntityId === '2-1')).toMatchObject({ code: 'productr-tooManyColumns' });
+    expect(reports.find(({ externalEntityId }) => externalEntityId === '2')).toMatchObject({ code: 'variants-refused' });
+    expect(reports).toContainEqual(taken('productExport', '1'));
+  });
+
+  it('is that a deleted product is gone once it is off, and not when it was not found', async () => {
+    const held = [
+      { id: 'p1', code: 'brickfox-1-product', variants: [] },
+      { id: 'p2', code: 'brickfox-2-product', enabled: false, variants: [] },
+    ];
+    const gone = (id: string) => ({ externalId: id, deleted: true });
+    const brickfox = brickfoxWith([gone('1'), gone('2'), gone('3')]);
+    const productr = productrWith({ held });
+    const { done } = await run(brickfox, productr);
+    expect(done.switchedOff).toBe(1);
+    expect(productr.writes.map(({ path }) => path)).toEqual(['products/p1/enabled']);
+    const reports = brickfox.reports.flatMap(({ elements }) => elements);
+    expect(reports.map(({ type, action, externalEntityId, code }) => [type, action, externalEntityId, code])).toEqual([
+      ['info', 'productExport', '1', '99999994 - delete success'],
+      ['info', 'productExport', '2', '99999994 - delete success'],
+    ]);
+    // Its variants are gone, the product itself is still in brickfox.
+    const emptied = product('1', { variations: { elements: [variation('1-1', { deleted: true })] } });
+    expect(await told([[emptied]], { held })).toEqual([]);
+  });
+
+  it('is what a person has to do in Productr, and a live product is never called deleted', async () => {
+    const variants = [
+      { id: 'v1', sku: 'OLD', externalId: '1' },
+      { id: 'v2', sku: 'SKU-2', externalId: '2' },
+    ];
+    const elements = [variation('1'), variation('2', { deleted: true }), variation('3')];
+    const reports = await told([[product('1', { variations: { elements } })]], { held: [{ id: 'p1', code: 'renamed', variants }] });
+    expect(reports.map(({ type, action, externalEntityId, code }) => [type, action, externalEntityId, code])).toEqual([
+      ['warning', 'variationExport', '2', 'variant-not-removed'],
+      ['warning', 'variationExport', '1', 'sku-not-changed'],
+      ['error', 'variationExport', '3', 'product-not-found'],
+      ['info', 'productExport', '1', undefined],
+    ]);
+  });
+
+  it("leaves the reason of the project's own mapping in the task's log", async () => {
+    const mapProduct: MapProduct = () => {
+      throw new Error('internal detail');
+    };
+    const reports = await told([[product('1'), product('2', { variations: { elements: [] } })]], {}, { mapProduct });
+    expect(reports).toMatchObject([
+      { type: 'error', externalEntityId: '1', code: 'mapping-failed' },
+      { type: 'error', externalEntityId: '2', code: 'no-variants' },
+    ]);
+    expect(JSON.stringify(reports)).not.toContain('internal detail');
+  });
+
+  it('leaves out an id brickfox would refuse all reports for', async () => {
+    const long = 'x'.repeat(256);
+    const reports = await told([[product(long, { variations: { elements: [variation('1-1')] } })]]);
+    expect(reports.map(({ externalEntityId }) => externalEntityId)).toEqual(['1-1']);
+  });
+
+  it('goes in calls of 500, and never ends a run nor is tried for good when brickfox does not take it', async () => {
+    const elements = Array.from({ length: 600 }, (_, at) => variation(`v${at}`));
+    const brickfox = brickfoxWith([product('1', { variations: { elements } })]);
+    await run(brickfox, productrWith());
+    expect(brickfox.reports.map((report) => report.elements.length)).toEqual([500, 101]);
+
+    const pages = Array.from({ length: 8 }, (_, at) => [product(String(at))]);
+    const { reads, reports, fetcher } = pagesOfBrickfox(...pages);
+    // The third call is taken, so only the three after it are three in a row.
+    const answers = (async (url: string | URL | Request, init?: RequestInit) => {
+      const answer = await fetcher(url, init);
+      return String(url).endsWith('/report') && reports.length !== 3 ? json(502, {}) : answer;
+    }) as typeof fetch;
+    const client = createBrickfoxClient({ email: 'connector@example.test', password: 'x' }, { fetcher: answers });
+    const { done, says } = await run({ client }, productrWith());
+    expect(reports).toHaveLength(6);
+    expect(done.created).toBe(8);
+    expect(reads).toHaveLength(9);
+    expect(says('did not take the word')).toMatchObject({ reports: '2' });
+  });
+
+  it('does not hide that the run was stopped', async () => {
+    const { client, reads } = brickfoxWith([product('1')]);
+    const reportProducts = async () => {
+      throw new DOMException('stopped', 'AbortError');
+    };
+    await expect(run({ client: { ...client, reportProducts } }, productrWith())).rejects.toThrow('stopped');
+    expect(reads).toHaveLength(1);
   });
 });
 

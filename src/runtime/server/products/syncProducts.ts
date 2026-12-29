@@ -2,11 +2,13 @@ import { type BrickfoxProduct, productOf } from './brickfoxProduct';
 import { sameKey } from './familyModel';
 import { heldProducts } from './heldProducts';
 import { importProducts, type PreparedProduct } from './importProducts';
+import { type ProductReports, productReports } from './productReports';
 import { type HeldProduct, type ProductRow, type RowsContext, rowsOf } from './productRows';
 import type { BrickfoxClient } from '../brickfox/client';
 import type { ProductrClient } from '../productr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
 import { changesOf } from '../brickfox/changes';
+import { courtesyOf } from '../brickfox/courtesy';
 import { TREE_NAME } from '../categories/treeName';
 import { nameSome } from '../nameSome';
 import { askForPrices, importTree, renameTree } from '../prices/pricesPending';
@@ -62,6 +64,7 @@ export async function syncProducts(
     withoutId: 0,
   };
   const report = nameSome(log);
+  const tellBrickfox = courtesyOf(report);
   const opened = await openCategories(productr);
   if (!opened) {
     log.info('The products wait until every category was taken over once');
@@ -92,7 +95,8 @@ export async function syncProducts(
   async function preparedOf(
     record: unknown,
     product: BrickfoxProduct,
-    held: HeldProduct | undefined
+    held: HeldProduct | undefined,
+    reports: ProductReports
   ): Promise<PreparedProduct | undefined> {
     const { rows, unfit, unknownCategories } = rowsOf(product, context, held);
     for (const name of product.named) if (!family.attributes.has(sameKey(name))) withoutAttribute.add(name);
@@ -100,6 +104,7 @@ export async function syncProducts(
     done.valuesLeftOut += unfit.length;
     if (unfit.length > 0)
       report('Values that do not fit their attribute were left out', { product: product.externalId, attributes: unfit.join(', ') });
+    for (const key of unfit) reports.leftOut(product.externalId, key);
     try {
       await mapProduct?.({ product: record, rows });
       if (rows.some((row) => Object.values(row).some((cell) => typeof cell !== 'string')))
@@ -110,12 +115,15 @@ export async function syncProducts(
         product: product.externalId,
         reason: error instanceof Error ? error.message : 'unknown',
       });
+      const message = "The project's own mapping failed. The log of the task says why.";
+      reports.problem('productExport', product.externalId, 'error', 'mapping-failed', message);
       return undefined;
     }
     return rows.length > 0 ? { externalId: product.externalId, rows } : undefined;
   }
 
   async function takePage(records: unknown[]) {
+    const reports = productReports();
     const read = records.flatMap((record) => {
       const product = productOf(record);
       if (!product) done.withoutId += 1;
@@ -124,7 +132,8 @@ export async function syncProducts(
     const known = await heldProducts(
       productr,
       read.map(({ product }) => product),
-      report
+      report,
+      reports
     );
     const byId = new Map(read.map(({ product }) => [product.externalId, product]));
     const prepared: PreparedProduct[] = [];
@@ -134,13 +143,17 @@ export async function syncProducts(
         if (!variant.deleted || !known.isLinked(variant)) continue;
         done.deletedVariants += 1;
         report('A variant deleted in brickfox is still in Productr: remove it there', { variant: variant.externalId });
+        reports.problem('variationExport', variant.externalId, 'warning', 'variant-not-removed', 'It has to be removed in Productr.');
       }
       if (product.deleted || (product.variants.length > 0 && product.variants.every(({ deleted }) => deleted))) {
         if (await known.switchOff(product)) done.switchedOff += 1;
         continue;
       }
-      if (product.variants.length === 0) report('A product came without variants and was left out', { product: product.externalId });
-      const ready = await preparedOf(record, product, await known.held(product));
+      if (product.variants.length === 0) {
+        report('A product came without variants and was left out', { product: product.externalId });
+        reports.problem('productExport', product.externalId, 'error', 'no-variants', 'It came without variants.');
+      }
+      const ready = await preparedOf(record, product, await known.held(product), reports);
       if (ready) prepared.push(ready);
     }
     const imported = await importProducts(productr, prepared, {
@@ -166,6 +179,10 @@ export async function syncProducts(
     done.changed += imported.changed;
     done.refused += imported.refused + known.refused();
     done.valuesLeftOut += imported.valuesLeftOut;
+    reports.imported(prepared, imported);
+    // Before the next page is asked for, which acknowledges this one.
+    const all = reports.all();
+    await tellBrickfox(() => brickfox.reportProducts(all), 'brickfox did not take the word on products', { reports: String(all.length) });
   }
 
   /** From here on brickfox knows where the first import stands, so a run that breaks off is gone on with. */

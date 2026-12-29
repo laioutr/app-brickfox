@@ -1,6 +1,7 @@
 import { type HeldProduct, isGtin } from './productRows';
 import type { ProductrClient } from '../productr/client';
 import type { BrickfoxProduct, BrickfoxVariant } from './brickfoxProduct';
+import type { ProductReports } from './productReports';
 import { ProductrRefusal } from '../productr/productrRefusal';
 
 /** Variants tried to find the product of one that was taken over. */
@@ -9,7 +10,12 @@ const SKUS_TRIED = 5;
 export type Report = (message: string, fields: Record<string, string>) => void;
 
 /** What Productr holds of the products of one page, and the changes an import cannot make. */
-export async function heldProducts(productr: ProductrClient, products: readonly BrickfoxProduct[], report: Report) {
+export async function heldProducts(
+  productr: ProductrClient,
+  products: readonly BrickfoxProduct[],
+  report: Report,
+  reports: ProductReports
+) {
   const variants = products.flatMap((product) => product.variants);
   const linked = await productr.linkedVariants([...new Set(variants.map(({ externalId }) => externalId))]);
   const skus = await productr.heldSkus([...new Set(variants.map(({ sku }) => sku).filter(Boolean))]);
@@ -24,6 +30,7 @@ export async function heldProducts(productr: ProductrClient, products: readonly 
       if (!(error instanceof ProductrRefusal)) throw error;
       refused += 1;
       report('Productr refused a change of a product', { product: product.externalId, reason: error.reason });
+      reports.problem('productExport', product.externalId, 'warning', 'change-refused', `Productr refused a change: ${error.reason}.`);
       return false;
     }
   }
@@ -51,6 +58,7 @@ export async function heldProducts(productr: ProductrClient, products: readonly 
       const current = held.find((variant) => variant.id === linked.get(externalId));
       if (!current) {
         report('The SKU of a variant changed in brickfox and could not be changed in Productr: correct it there', { variant: externalId });
+        reports.problem('variationExport', externalId, 'warning', 'sku-not-changed', 'The changed SKU has to be corrected in Productr.');
         continue;
       }
       const gtin = isGtin(ean) && ean !== current.gtin ? ean : undefined;
@@ -75,18 +83,24 @@ export async function heldProducts(productr: ProductrClient, products: readonly 
       const changed = here.filter(
         (variant) => isLinked(variant) && variant.sku !== '' && !variant.sku.includes(',') && !skus.has(variant.sku)
       );
-      const added = here.some((variant) => variant.active && !known.has(variant));
-      if (changed.length === 0 && !added) return held;
+      const added = here.filter((variant) => variant.active && !known.has(variant));
+      if (changed.length === 0 && added.length === 0) return held;
       const id = await idOf(product);
       await correct(product, changed, id);
       if (id !== undefined) return { ...held, product: { product_id: id } };
-      if (added) report('A new variant was left out: its product was not found in Productr', { product: product.externalId });
+      if (added.length > 0) report('A new variant was left out: its product was not found in Productr', { product: product.externalId });
+      for (const { externalId } of added)
+        reports.problem('variationExport', externalId, 'error', 'product-not-found', 'Its product was not found in Productr.');
       return held;
     },
-    /** Switches off a product that is gone from brickfox: a connector may not delete it. */
+    /** Switches off a product that is gone from brickfox: a connector may not delete it. True when this changed something. */
     async switchOff(product: BrickfoxProduct): Promise<boolean> {
       const found = await productr.productByCode(product.code);
-      if (found) return found.enabled && attempt(product, () => productr.setEnabled(found.id, false));
+      if (found) {
+        const isOff = !found.enabled || (await attempt(product, () => productr.setEnabled(found.id, false)));
+        if (isOff && product.deleted) reports.deleted(product.externalId);
+        return isOff && found.enabled;
+      }
       report('A product gone from brickfox was not found by its code: if Productr has it, switch it off there', {
         product: product.externalId,
       });

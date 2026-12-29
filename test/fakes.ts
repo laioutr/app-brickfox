@@ -17,17 +17,22 @@ export function rowsIn(csv: string): Row[] {
   );
 }
 
-/** brickfox handing out these pages of one list; `reads` are the addresses it was asked for. */
+/** brickfox handing out these pages of one list; `reads` are the addresses it was asked for, `reports` what it was told. */
 export function pagesOfBrickfox(...pages: object[][]) {
   const reads: string[] = [];
-  const fetcher = (async (url: string | URL | Request) => {
+  const reports: { read: number; elements: Row[] }[] = [];
+  const fetcher = (async (url: string | URL | Request, init: RequestInit = {}) => {
     const { pathname, search, searchParams } = new URL(String(url));
     if (pathname === '/api/login_check') return json(200, { token: 'jwt' });
+    if (pathname.endsWith('/report')) {
+      reports.push({ read: reads.length, elements: (JSON.parse(String(init.body)) as { elements: Row[] }).elements });
+      return json(202, { success: true });
+    }
     reads.push(`${pathname}${search}`);
     const page = Number(searchParams.get('cursor') ?? 0);
     return json(200, { elements: pages[page] ?? [], nextCursor: String(page + 1), hasMore: page + 1 < pages.length });
   }) as typeof fetch;
-  return { reads, fetcher };
+  return { reads, reports, fetcher };
 }
 
 export function logger() {

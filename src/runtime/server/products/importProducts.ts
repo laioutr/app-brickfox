@@ -18,6 +18,15 @@ export interface PreparedProduct {
   rows: ProductRow[];
 }
 
+/** What Productr said no to: a whole variant, or one value of a product. */
+export interface Refusal {
+  product: string;
+  /** Absent where a value was left out and the rest was taken. */
+  variant?: string;
+  problem: string;
+  column?: string;
+}
+
 export interface ImportOptions {
   /** The keys (`sameKey`) of the attributes of the family a product is in; undefined where it is not found. */
   attributesOf: (product: PreparedProduct) => Promise<ReadonlySet<string> | undefined>;
@@ -42,16 +51,22 @@ const FAILED = 'error';
 
 /**
  * Imports products and mends what Productr refuses: it writes a row whole or not at all, so one value it does not take
- * would cost the variant all others, and its switching off. The value is left out and the product sent again.
+ * would cost the variant all others, and its switching off. The value is left out and the product sent again. What is
+ * refused is taken out of the products' `rows`, so those left were taken.
  */
 export async function importProducts(productr: ProductrClient, products: readonly PreparedProduct[], options: ImportOptions) {
   const { attributesOf, report, signal, pollMs } = options;
   const done = { created: 0, changed: 0, refused: 0, valuesLeftOut: 0, ignored: new Set<string>() };
+  const refusals: Refusal[] = [];
+  /** Products of which Productr did not say what became of each variant. */
+  const unsure = new Set<PreparedProduct>();
 
   function refuse(product: PreparedProduct, row: ProductRow, problem: string, column: string | null) {
     product.rows = product.rows.filter((one) => one !== row);
     done.refused += 1;
-    report('Productr refused a variant', { variant: row.external_id ?? '', problem, ...(column && { column }) });
+    const refusal = { variant: row.external_id ?? '', problem, ...(column && { column }) };
+    refusals.push({ product: product.externalId, ...refusal });
+    report('Productr refused a variant', refusal);
   }
 
   /** Leaves out what the family of a product has no attribute for. */
@@ -79,7 +94,9 @@ export async function importProducts(productr: ProductrClient, products: readonl
     for (const one of name === 'gtin' || OF_ONE_ROW.has(problem) ? [row] : product.rows) if (one[name] === value) delete one[name];
     if (problem === 'unknownAttribute') return true;
     done.valuesLeftOut += 1;
-    report('Productr did not take a value, and the rest was sent without it', { product: product.externalId, column: name, problem });
+    const refusal = { product: product.externalId, column: name, problem };
+    refusals.push(refusal);
+    report('Productr did not take a value, and the rest was sent without it', refusal);
     return true;
   }
 
@@ -120,6 +137,7 @@ export async function importProducts(productr: ProductrClient, products: readonl
       const unnamed = run.failed - named.size;
       if (unnamed > 0 && (round >= ROUNDS || named.size === 0)) {
         done.refused += unnamed;
+        for (const product of left) unsure.add(product);
         report('Productr refused more variants than it names', { variants: String(unnamed) });
         return;
       }
@@ -141,11 +159,14 @@ export async function importProducts(productr: ProductrClient, products: readonl
       if (file.length > 1) for (const one of file) await sendApart([one]);
       else if (product) {
         done.refused += product.rows.length;
+        const problem = error.reason.split(': ').at(-1)!;
+        for (const { external_id: variant = '' } of product.rows) refusals.push({ product: product.externalId, variant, problem });
+        product.rows = [];
         report('Productr did not read the rows of a product', { product: product.externalId, reason: error.reason });
       }
     }
   }
 
   for (const file of filesOf(products)) await sendApart(file);
-  return done;
+  return { ...done, refusals, unsure };
 }

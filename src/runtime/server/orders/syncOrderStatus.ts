@@ -4,8 +4,8 @@ import { numberOf, type OrderStatus, orderStatusOf } from './lineStatus';
 import type { BrickfoxClient, StatusReport } from '../brickfox/client';
 import type { CheckoutrClient, LineQuantity, Order } from '../checkoutr/client';
 import type { TaskLogger } from '@laioutr-core/core-types/tasks';
-import { BrickfoxError } from '../brickfox/brickfoxError';
 import { changesOf } from '../brickfox/changes';
+import { courtesyOf } from '../brickfox/courtesy';
 import { CheckoutrError } from '../checkoutr/checkoutrError';
 import { CheckoutrRefusal } from '../checkoutr/checkoutrRefusal';
 import { nameSome } from '../nameSome';
@@ -38,6 +38,7 @@ export async function syncOrderStatus(
 ) {
   const done = { orders: 0, fulfilments: 0, returns: 0, cancelledInBrickfox: 0, refused: 0, unknown: 0, notOurs: 0 };
   const report = nameSome(log);
+  const tellBrickfox = courtesyOf(report);
 
   /** What the person at brickfox should know of the order; empty when all went well. */
   async function take({ orderId, number, lines }: OrderStatus, order: Order): Promise<string[]> {
@@ -133,13 +134,9 @@ export async function syncOrderStatus(
     // One may be gone; all of them speak for a wrong token, and brickfox tells a shipment only once.
     if (unknown > 0 && unknown === reports.length && !skipUnknown) throw new CheckoutrError(NONE_KNOWN);
     if (reports.length === 0) return;
-    try {
-      await brickfox.reportStatus(reports);
-    } catch (error) {
-      if (!(error instanceof BrickfoxError)) throw error;
-      // A courtesy to the reader of brickfox's log; the status itself was taken.
-      report('brickfox did not take the word on the status of orders', { orders: String(reports.length), reason: error.message });
-    }
+    await tellBrickfox(() => brickfox.reportStatus(reports), 'brickfox did not take the word on the status of orders', {
+      orders: String(reports.length),
+    });
   }
 
   for await (const records of changesOf(brickfox, 'orderstatus', { fullExport: false, limit: ORDERS_PER_PAGE, isAsked: false })) {
