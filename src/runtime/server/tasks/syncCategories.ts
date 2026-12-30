@@ -3,7 +3,7 @@ import { useRuntimeConfig } from '#imports';
 import { isWeeklyExport, syncCategories } from '../categories/syncCategories';
 import { clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
-import { settingsOf } from '../settings';
+import { settingsIfSet } from '../settings';
 
 export default defineBrickfox.task({
   name: 'sync-categories',
@@ -16,7 +16,9 @@ export default defineBrickfox.task({
   // brickfox shares its changes out between two reads at the same time.
   concurrency: { max: 1, whenFull: 'skip' },
   run: async ({ fullExport }, ctx) => {
-    const { brickfox, productr } = clientsOf(settingsOf(useRuntimeConfig()), { signal: ctx.signal });
+    const settings = settingsIfSet(useRuntimeConfig(), ctx.log);
+    if (!settings) return undefined;
+    const { brickfox, productr } = clientsOf(settings, { signal: ctx.signal });
     const done = await syncCategories(brickfox, productr, ctx.log, { fullExport: fullExport ?? isWeeklyExport(new Date()) });
     ctx.log.info('Categories taken over', done);
     return done;

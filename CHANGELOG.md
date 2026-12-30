@@ -1,5 +1,11 @@
 # @laioutr/app-brickfox
 
+## 0.1.1
+
+### Patch Changes
+
+- d64fb37: Name every setting that does not fit Productr when the connection is checked, and let the scheduled tasks wait without failing while nothing of the access is filled in.
+
 ## 0.1.0
 
 ### Minor Changes

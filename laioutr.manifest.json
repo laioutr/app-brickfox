@@ -58,7 +58,7 @@
       },
       {
         "label": "Products",
-        "description": "Where new products go in Productr. Make the family there first, with an attribute for each value you want from brickfox: a value goes to the attribute of the same key, and one without is left out.",
+        "description": "Where new products go in Productr. Make the family there first, with an attribute for each value you want from brickfox: a value goes to the attribute of the same key, and one without is left out. The task brickfox.check-connection names a key here that Productr does not have.",
         "fields": [
           {
             "name": "productrFamily",
@@ -76,7 +76,7 @@
       },
       {
         "label": "Prices and stock",
-        "description": "Where brickfox's prices and stock go in Productr. A list takes one currency: for several, name a list for each with commas between them. After a change here, deploy and run brickfox.sync-prices once with fullExport.",
+        "description": "Where brickfox's prices and stock go in Productr. A list takes one currency: for several, name a list for each with commas between them. After a change here, deploy, run brickfox.check-connection, which names what does not fit Productr, and then brickfox.sync-prices once with fullExport.",
         "fields": [
           {
             "name": "productrPriceList",

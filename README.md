@@ -28,7 +28,9 @@ There is no service, database or admin of its own.
 5. For prices, name the price lists they go to in the settings, and for stock make a source in Productr for each warehouse (see
    [Prices and stock](#prices-and-stock)).
 6. Deploy the environment: a changed setting takes effect with the next deployment.
-7. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side.
+7. Open Tasks and run `brickfox.check-connection`. It changes nothing on either side, and names every setting
+   that does not fit Productr. While nothing of the access of steps 2 and 3 is filled in, the scheduled tasks do nothing, say so in
+   their log and show as completed. With only a part of it they fail and name the rest.
 8. Run `brickfox.sync-categories`, or wait for the next hour. The first run takes every category. The products follow by
    themselves once it is through, and the prices and stock after them.
 
@@ -39,7 +41,7 @@ There is no service, database or admin of its own.
 
 | Task                | When                                   | What it does                                                      |
 | ------------------- | -------------------------------------- | ----------------------------------------------------------------- |
-| `check-connection`  | by hand                                | Signs in at every side that is set up and reads one thing of each |
+| `check-connection`  | by hand                                | Signs in at every side that is set up and checks the settings     |
 | `sync-categories`   | hourly, everything on Sunday           | Takes brickfox's changed categories over into Productr            |
 | `sync-products`     | every 15 minutes, everything on Sunday | Takes brickfox's changed products and variants over into Productr |
 | `sync-prices`       | every 5 minutes, everything on Sunday  | Takes brickfox's changed prices and stock over into Productr      |

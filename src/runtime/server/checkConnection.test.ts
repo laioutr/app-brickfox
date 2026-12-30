@@ -2,9 +2,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrickfoxClient } from './brickfox/client';
 import { checkConnection } from './checkConnection';
 import { createProductrClient } from './productr/client';
-import { BRICKFOX_APP, settingsOf } from './settings';
+import { BRICKFOX_APP, type BrickfoxSettings, settingsIfSet, settingsOf } from './settings';
+import { logger } from '../../../test/fakes';
 
 const access = { email: 'connector@example.test', password: 'p"a\\ss' };
+const settings: BrickfoxSettings = {
+  brickfoxEmail: access.email,
+  brickfoxPassword: access.password,
+  productrToken: 'prt_x',
+  productrFamily: '',
+  productrFamilyVariant: '',
+  productrPriceList: '',
+  productrSalePriceList: '',
+  productrRecommendedPriceList: '',
+  productrStockSource: '',
+  checkoutrToken: '',
+  checkoutrOrdersFrom: '',
+};
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 /** Answers each call in turn and records what was asked. */
@@ -23,9 +37,10 @@ const authorizationOf = (init: RequestInit) => new Headers(init.headers).get('au
 describe('checkConnection', () => {
   it('signs in and reads one of each side without acknowledging anything at brickfox', async () => {
     const brickfox = answering(json(200, { token: 'jwt' }), json(200, { elements: [], nextCursor: 'c1' }));
-    const productr = answering(json(200, { priceLists: [{ key: 'eur' }], sources: [{ key: 'default' }], locales: ['de', 'en'] }));
+    const columns = { priceLists: [{ key: 'eur' }], sources: [{ key: 'default' }], locales: ['de', 'en'] };
+    const productr = answering(json(200, columns), json(200, columns));
 
-    const found = await checkConnection(createBrickfoxClient(access, brickfox), createProductrClient('prt_x', productr));
+    const found = await checkConnection(createBrickfoxClient(access, brickfox), createProductrClient('prt_x', productr), settings);
 
     expect(found).toEqual({ priceLists: 1, stockSources: 1, languages: 2 });
     expect(JSON.parse(String(brickfox.calls[0]!.init.body))).toEqual({ username: access.email, password: access.password });
@@ -36,8 +51,68 @@ describe('checkConnection', () => {
 
   it('refuses an answer without the next cursor: it is not brickfox’s', async () => {
     const brickfox = answering(json(200, { token: 'jwt' }), json(200, {}));
-    await expect(checkConnection(createBrickfoxClient(access, brickfox), createProductrClient('x', answering()))).rejects.toThrow(
+    await expect(checkConnection(createBrickfoxClient(access, brickfox), createProductrClient('x', answering()), settings)).rejects.toThrow(
       'cannot be read'
+    );
+  });
+
+  /** Productr with one family, one price list and one source, by the path asked for. */
+  const productrOf = () =>
+    createProductrClient('prt_x', {
+      fetcher: (async (url: string | URL | Request) => {
+        const path = new URL(String(url)).pathname.split('/v1/api/')[1]!;
+        const answers: Record<string, object> = {
+          'file-columns': { priceLists: [{ key: 'retail' }], sources: [{ key: 'default' }], locales: ['de'] },
+          'price-lists': { lists: [{ id: 'l1', key: 'retail', kind: 'regular', currency: 'EUR', taxIncluded: true }] },
+          'families': { families: [{ id: 'f1', key: 'shoes' }] },
+          'families/f1': { attributes: [], variants: [{ key: 'bySize', levels: [] }] },
+        };
+        return json(answers[path] ? 200 : 404, answers[path] ?? {});
+      }) as typeof fetch,
+    });
+  const checkedWith = (named: Partial<BrickfoxSettings>) => {
+    const brickfox = answering(json(200, { token: 'jwt' }), json(200, { elements: [], nextCursor: 'c1' }));
+    return checkConnection(createBrickfoxClient(access, brickfox), productrOf(), { ...settings, ...named });
+  };
+
+  it('accepts settings that name what Productr has', async () => {
+    const named = { productrFamily: 'shoes', productrFamilyVariant: 'bySize', productrPriceList: 'retail', productrStockSource: 'default' };
+    await expect(checkedWith({ ...named, checkoutrOrdersFrom: '2027-01-15' })).resolves.toMatchObject({ priceLists: 1 });
+  });
+
+  it('names every setting that does not fit at once', async () => {
+    const failure = await checkedWith({
+      productrFamily: 'shoess',
+      productrPriceList: 'retial, retale',
+      productrSalePriceList: 'retail',
+      productrStockSource: 'main',
+      checkoutrOrdersFrom: '15.01.2027',
+    }).catch((error: Error) => error.message);
+
+    expect(failure).toContain('no family with the key shoess');
+    expect(failure).toContain('no price list with the key retial, which the setting Price list');
+    expect(failure).toContain('no price list with the key retale');
+    expect(failure).toContain('retail in the setting Sale price list is of the kind regular');
+    expect(failure).toContain('no stock source with the key main');
+    expect(failure).toContain('Orders from is no date');
+  });
+
+  it('names a family variant without a family', async () => {
+    await expect(checkedWith({ productrFamilyVariant: 'bySize' })).rejects.toThrow('Family variant needs the setting Family');
+  });
+
+  it('names a scope the token lacks once, however many reads needed it', async () => {
+    const brickfox = answering(json(200, { token: 'jwt' }), json(200, { elements: [], nextCursor: 'c1' }));
+    const columns = json(200, { priceLists: [], sources: [], locales: [] });
+    const productr = createProductrClient('prt_x', answering(columns, json(403, {}), json(403, {})));
+    const named = { ...settings, productrFamily: 'shoes', productrPriceList: 'retail' };
+    const failure = await checkConnection(createBrickfoxClient(access, brickfox), productr, named).catch((error: Error) => error.message);
+    expect(failure).toBe('The Productr token lacks a scope this app needs.');
+  });
+
+  it('names a family variant the family does not have', async () => {
+    await expect(checkedWith({ productrFamily: 'shoes', productrFamilyVariant: 'byColor' })).rejects.toThrow(
+      'no family variant with the key byColor'
     );
   });
 });
@@ -111,5 +186,23 @@ describe('settingsOf', () => {
     const config = { [BRICKFOX_APP]: { brickfoxEmail: 'a@example.test', brickfoxPassword: '', productrToken: '' } };
     expect(() => settingsOf(config)).toThrow('Not set: brickfox password, Productr token.');
     expect(() => settingsOf({})).toThrow('brickfox email, brickfox password, Productr token');
+  });
+});
+
+describe('settingsIfSet', () => {
+  it('fails no scheduled run of an app that is not set up, and says what is missing', () => {
+    const log = logger();
+    expect(settingsIfSet({ [BRICKFOX_APP]: { ...settings, brickfoxEmail: '', brickfoxPassword: '', productrToken: '' } }, log)).toBeUndefined();
+    expect(log.lines.map(({ message }) => message)).toEqual([expect.stringContaining('the app is not set up')]);
+  });
+
+  it('fails where a part of the access is missing, so a shop in use does not stop unnoticed', () => {
+    expect(() => settingsIfSet({ [BRICKFOX_APP]: { ...settings, productrToken: '' } }, logger())).toThrow('Not set: Productr token.');
+  });
+
+  it('hands over the settings once the access is there', () => {
+    const log = logger();
+    expect(settingsIfSet({ [BRICKFOX_APP]: settings }, log)).toEqual(settings);
+    expect(log.lines).toEqual([]);
   });
 });

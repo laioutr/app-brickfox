@@ -4,7 +4,7 @@ import { clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
 import { readFamily } from '../products/familyModel';
 import { isWeeklyProductExport, syncProducts } from '../products/syncProducts';
-import { settingsOf } from '../settings';
+import { settingsIfSet } from '../settings';
 
 export default defineBrickfox.task({
   name: 'sync-products',
@@ -17,7 +17,8 @@ export default defineBrickfox.task({
   // brickfox shares its changes out between two reads at the same time.
   concurrency: { max: 1, whenFull: 'skip' },
   run: async ({ fullExport }, ctx) => {
-    const settings = settingsOf(useRuntimeConfig());
+    const settings = settingsIfSet(useRuntimeConfig(), ctx.log);
+    if (!settings) return undefined;
     if (!settings.productrFamily) {
       ctx.log.info('No products are taken over: the setting Family is empty');
       return undefined;

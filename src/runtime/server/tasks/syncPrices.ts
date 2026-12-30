@@ -4,7 +4,7 @@ import { clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
 import { readPlaces } from '../prices/places';
 import { isWeeklyPriceExport, syncPrices } from '../prices/syncPrices';
-import { settingsOf } from '../settings';
+import { settingsIfSet } from '../settings';
 
 export default defineBrickfox.task({
   name: 'sync-prices',
@@ -20,7 +20,8 @@ export default defineBrickfox.task({
   // brickfox shares its changes out between two reads at the same time.
   concurrency: { max: 1, whenFull: 'skip' },
   run: async ({ fullExport }, ctx) => {
-    const settings = settingsOf(useRuntimeConfig());
+    const settings = settingsIfSet(useRuntimeConfig(), ctx.log);
+    if (!settings) return undefined;
     const { brickfox, productr } = clientsOf(settings, { signal: ctx.signal });
     const done = await syncPrices(brickfox, productr, ctx.log, {
       places: await readPlaces(productr, settings),
