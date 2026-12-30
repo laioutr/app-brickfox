@@ -195,7 +195,7 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
   support assigns them, or the hook below changes them.
 - **An order that would be booked wrongly is not sent**, but reported and tried again at every run: an article that is not from
   brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in brickfox by hand and run `hand-over-orders` once
-  with `handledByHand`, a list of order numbers: Checkoutr no longer hands them over, and the log names numbers it did not find. Their shipment does not come back by itself then, and
+  with `handledByHand`, order numbers with commas between them: Checkoutr no longer hands them over, and the log names numbers it did not find. Their shipment does not come back by itself then, and
   where the shop captures at shipment, a person captures the money in Checkoutr.
 - **Known limit:** Productr hands out brickfox's ids of a product's first 20 variants only. An order of a later one is not sent.
 - An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
