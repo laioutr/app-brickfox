@@ -3,7 +3,7 @@ import { useRuntimeConfig } from '#imports';
 import { checkoutrOf, clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
 import { syncOrderStatus } from '../orders/syncOrderStatus';
-import { settingsOf } from '../settings';
+import { settingsIfSet } from '../settings';
 
 export default defineBrickfox.task({
   name: 'sync-order-status',
@@ -16,7 +16,8 @@ export default defineBrickfox.task({
   // brickfox keeps one place in the list for the access.
   concurrency: { max: 1, whenFull: 'skip' },
   run: async ({ skipUnknown }, ctx) => {
-    const settings = settingsOf(useRuntimeConfig());
+    const settings = settingsIfSet(useRuntimeConfig(), ctx.log);
+    if (!settings) return undefined;
     if (!settings.checkoutrToken) {
       ctx.log.info('No order status is taken over: the settings hold no Checkoutr token');
       return undefined;

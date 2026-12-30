@@ -25,32 +25,31 @@ export interface BrickfoxSettings {
   checkoutrOrdersFrom: string;
 }
 
-type SettingName = keyof BrickfoxSettings;
-/** What every task signs in with. */
-const ACCESS: readonly SettingName[] = ['brickfoxEmail', 'brickfoxPassword', 'productrToken'];
+/** What every task signs in with, as the form calls it. */
+const ACCESS = { brickfoxEmail: 'brickfox email', brickfoxPassword: 'brickfox password', productrToken: 'Productr token' } as const;
+const ACCESS_NAMES = Object.keys(ACCESS) as (keyof typeof ACCESS)[];
 
-const LABELS: Record<SettingName, string> = {
-  brickfoxEmail: 'brickfox email',
-  brickfoxPassword: 'brickfox password',
-  productrToken: 'Productr token',
-  productrFamily: 'Productr family',
-  productrFamilyVariant: 'Productr family variant',
-  productrPriceList: 'Price list',
-  productrSalePriceList: 'Sale price list',
-  productrRecommendedPriceList: 'Recommended price list',
-  productrStockSource: 'Stock source',
-  checkoutrToken: 'Checkoutr token',
-  checkoutrOrdersFrom: 'Orders from',
-};
+const givenIn = (runtimeConfig: Record<string, unknown>) => (runtimeConfig[BRICKFOX_APP] ?? {}) as Partial<BrickfoxSettings>;
 
-/** The app's settings as this deployment holds them. Those the task needs beside the access and does not find are named. */
-export function settingsOf(runtimeConfig: Record<string, unknown>, ...needed: SettingName[]): BrickfoxSettings {
-  const given = (runtimeConfig[BRICKFOX_APP] ?? {}) as Partial<BrickfoxSettings>;
-  const missing = [...ACCESS, ...needed].filter((name) => !given[name]);
+/** The app's settings as this deployment holds them, or a failure that names what is missing of the access. */
+export function settingsOf(runtimeConfig: Record<string, unknown>): BrickfoxSettings {
+  const given = givenIn(runtimeConfig);
+  const missing = ACCESS_NAMES.filter((name) => !given[name]);
   if (missing.length > 0) {
     throw new Error(
-      `Not set: ${missing.map((name) => LABELS[name]).join(', ')}. Fill it in under Configuration and deploy the environment.`
+      `Not set: ${missing.map((name) => ACCESS[name]).join(', ')}. Fill it in under Configuration and deploy the environment.`
     );
   }
   return given as BrickfoxSettings;
+}
+
+/**
+ * The same for a task on a schedule: an app nobody has set up yet is no failure, and trying again would not set it up.
+ * A part of the access missing is one: a shop in use would stop handing over its orders unnoticed.
+ */
+export function settingsIfSet(runtimeConfig: Record<string, unknown>, log: { warn(message: string): void }): BrickfoxSettings | undefined {
+  const given = givenIn(runtimeConfig);
+  if (ACCESS_NAMES.some((name) => given[name])) return settingsOf(runtimeConfig);
+  log.warn('Nothing was done: the app is not set up. Fill in its settings under Configuration and deploy the environment.');
+  return undefined;
 }
