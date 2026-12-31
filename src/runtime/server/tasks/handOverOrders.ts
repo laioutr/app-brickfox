@@ -3,6 +3,7 @@ import { useNitroApp, useRuntimeConfig } from '#imports';
 import { checkoutrOf, clientsOf } from '../clients';
 import { defineBrickfox } from '../middleware/defineBrickfox';
 import { handOverOrders } from '../orders/handOverOrders';
+import { orderNumbersIn } from '../orders/orderNumbers';
 import { startOfOrders } from '../orders/startOfOrders';
 import { settingsIfSet } from '../settings';
 
@@ -10,11 +11,14 @@ export default defineBrickfox.task({
   name: 'hand-over-orders',
   description: "Hands Checkoutr's paid orders over to brickfox, from the day the settings name.",
   input: z.object({
+    // Text, not a list: zod keeps an issue for every wrong element of one, without an end.
     handledByHand: z
-      .array(z.string().max(100))
-      .max(1000)
+      .string()
+      .max(20_000)
       .optional()
-      .describe('Numbers of orders entered in brickfox by hand: marked as taken over in Checkoutr and never sent.'),
+      .describe(
+        'Numbers of orders entered in brickfox by hand, with commas between them: marked as taken over in Checkoutr and never sent.'
+      ),
   }),
   on: { cron: '*/5 * * * *' },
   timeout: '1h',
@@ -35,7 +39,7 @@ export default defineBrickfox.task({
     const clients = { ...clientsOf(settings, { signal: ctx.signal }), checkoutr: checkoutrOf(settings, ctx.signal) };
     const done = await handOverOrders(clients, ctx.log, {
       from,
-      handledByHand,
+      handledByHand: orderNumbersIn(handledByHand),
       mapOrder: (context) => hooks.callHook('brickfox:order', context),
     });
     ctx.log.info('Orders handed over', done);

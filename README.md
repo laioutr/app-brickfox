@@ -37,6 +37,14 @@ There is no service, database or admin of its own.
 9. For orders, issue a token in Checkoutr with the scopes the settings name and choose the day they begin (see
    [Orders](#orders)). Before the first one, agree with brickfox support on the payment and shipping methods of the channel.
 
+### Taking it out
+
+Removing the app stops its tasks with the next deployment. **Its tokens stay valid until they end**: revoke the ones you made
+for it, in Productr and in Checkoutr under API access. What it wrote stays in Productr, Checkoutr and brickfox; orders it has
+not handed over are yours to enter in brickfox. Best remove it once those it has are shipped: Checkoutr hears of no shipment
+after that, the buyer gets no tracking number, and money taken at shipment has to be captured on the order's page before the
+authorisation ends.
+
 ## Tasks
 
 | Task                | When                                   | What it does                                                      |
@@ -195,7 +203,7 @@ tries once. Correct them soon: whether brickfox locks an access after repeated f
   support assigns them, or the hook below changes them.
 - **An order that would be booked wrongly is not sent**, but reported and tried again at every run: an article that is not from
   brickfox, several tax rates on one line, a sum that does not add up, a part shipped already. To be done with one, enter it in brickfox by hand and run `hand-over-orders` once
-  with `handledByHand`, a list of order numbers: Checkoutr no longer hands them over, and the log names numbers it did not find. Their shipment does not come back by itself then, and
+  with `handledByHand`, order numbers with commas between them: Checkoutr no longer hands them over, and the log names numbers it did not find. Their shipment does not come back by itself then, and
   where the shop captures at shipment, a person captures the money in Checkoutr.
 - **Known limit:** Productr hands out brickfox's ids of a product's first 20 variants only. An order of a later one is not sent.
 - An order brickfox makes as faulty is acknowledged and reported: sending it again changes nothing, brickfox support clears it.
