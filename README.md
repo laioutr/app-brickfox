@@ -37,6 +37,14 @@ There is no service, database or admin of its own.
 9. For orders, issue a token in Checkoutr with the scopes the settings name and choose the day they begin (see
    [Orders](#orders)). Before the first one, agree with brickfox support on the payment and shipping methods of the channel.
 
+### Taking it out
+
+Removing the app stops its tasks with the next deployment. **Its tokens stay valid until they end**: revoke the ones you made
+for it, in Productr and in Checkoutr under API access. What it wrote stays in Productr, Checkoutr and brickfox; orders it has
+not handed over are yours to enter in brickfox. Best remove it once those it has are shipped: Checkoutr hears of no shipment
+after that, the buyer gets no tracking number, and money taken at shipment has to be captured on the order's page before the
+authorisation ends.
+
 ## Tasks
 
 | Task                | When                                   | What it does                                                      |

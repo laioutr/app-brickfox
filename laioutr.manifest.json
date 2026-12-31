@@ -20,8 +20,7 @@
             "name": "brickfoxPassword",
             "type": "secret",
             "label": "Password",
-            "required": true,
-            "description": "The Test fails for a password with a \" or a backslash, though the app itself signs in with it."
+            "required": true
           }
         ],
         "test": {
